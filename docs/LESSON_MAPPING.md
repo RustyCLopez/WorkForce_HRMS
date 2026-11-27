@@ -1,0 +1,42 @@
+# Applying ELEC4 Lesson 7 and Lesson 8
+
+The lecture decks are used as teaching references for the HRMS requested by the user. Their standalone classroom activities are not additional requested deliverables. The project retains the Flask + SQLAlchemy + MySQL stack in the final feature document while applying the lessons' routing, templates, forms, sessions, and CRUD principles.
+
+## Lesson 7 Introduction to Flask Application
+
+| Concept | Implementation | Example for the system walkthrough |
+| --- | --- | --- |
+| Flask request, routing, view, response | `app/__init__.py`, `app/routes.py` | A GET to `/employees` selects employee data and renders the directory. |
+| Multiple page routes | `dashboard()` and `page()` | `/` and `/dashboard` share the dashboard view; module routes render different content. |
+| Typed dynamic variables | `get_employee(employee_id)`, `payslip(payroll_id)` | `/api/employees/<int:employee_id>` rejects non-integer IDs at routing time. |
+| `redirect()` and `url_for()` | Login, logout, and templates | Successful login redirects to the role-appropriate workspace. Navigation uses generated route URLs. |
+| HTTP error handlers | `http_error()` | Unknown pages show a custom 404; unauthorized role access returns 403. API errors return JSON. |
+| `render_template()` with variables | Dashboard and module views | The route passes employee lists, counts, selected dates, and permissions to Jinja. |
+| Jinja variables, `if`, `for`, `set` | `dashboard.html`, `modules/*.html` | Loop through real records and conditionally display role-specific controls. |
+| Template inheritance | `base.html`, `module.html`, `login.html`, `dashboard.html` | Shared layout provides navigation, topbar, scripts, and page blocks. |
+| Include directive | `flashes.html`, `attendance_rows.html`, module includes | Shared flash messages and attendance rows are rendered in multiple views. |
+| Import and macros | `macros.html` | Reuse `icon()`, `avatar()`, `badge()`, `field()`, and `empty()`. |
+| Separation of presentation and logic | `templates/` versus `services.py` | Payroll, shift resolution, and permissions run in Python; templates display results. |
+
+## Lesson 8 Advanced Flask Application
+
+| Concept | Implementation | Example for the system walkthrough |
+| --- | --- | --- |
+| GET and POST methods | `login()` handles both; mutation APIs accept POST only | GET displays a form; POST validates and saves changes. A GET never deactivates a record. |
+| `request.form`, `.args`, `.method`, `.files` | Login forms, filters, request payloads, photo upload | Employee filters use query parameters; photo upload reads `request.files`. |
+| Trimming and server validation | `forms.py`, `validate_form()`, `money()`, `read_date()` | Invalid email, missing fields, invalid dates, and non-finite amounts are rejected on the server. Passwords are preserved exactly. |
+| Flask-WTF and WTForms | `LoginForm`, `EmployeeForm`, `LeaveForm` | `DataRequired`, `Length`, `Email`, `NumberRange`, `Regexp`, date fields, select fields. |
+| `form.hidden_tag()` and CSRF | Login template; global `CSRFProtect` | Login includes the hidden token. Other forms and JSON requests send a validated CSRF header. |
+| Validation feedback | Field error macros, flashes, API error messages | A bad email or an overlapping request produces visible feedback. |
+| Static files and `url_for('static', ...)` | `static/style.css`, `app.js`, local SVG assets | The browser gets local assets without a CSS or JavaScript CDN dependency. |
+| MySQL database integration | `DATABASE_URL` in `.env`, `db.init_app(app)` | XAMPP MySQL stores the application's normalized tables. SQLite is limited to isolated automated tests. |
+| Parameterized SQL | SQLAlchemy expressions and bound parameters | Employee IDs and user input are bound values; they are not concatenated into SQL strings. |
+| Fetching data | `db.session.scalar()` and `.scalars().all()` | Fetch one employee for editing or a filtered list for the directory. |
+| Commit and resource lifecycle | `db.session.commit()` and Flask-SQLAlchemy teardown | Mutations are committed; request teardown returns database connections to the pool. |
+| Flash messages | Login/logout and `flashes.html` | Feedback survives the redirect and appears once. |
+| Sessions and a strong secret | Flask-Login and configured signed Flask sessions | Login persists across requests; logout clears the session; inactive users cannot authenticate. |
+| CRUD | Employee create/read/update/deactivate, shifts, leave, payroll | Deactivation preserves HR history. Passwords are hashed and are never displayed in tables. |
+
+The lesson demonstrates `flask_mysqldb` cursors. This application uses SQLAlchemy with PyMySQL, as explicitly selected in the feature reference. Both connect Flask to MySQL and perform parameterized operations, fetches, and commits. No second, conflicting database layer is introduced. The README shows the XAMPP configuration and migration commands.
+
+The classroom's sample secrets and plaintext password storage are examples of concepts. The HRMS uses environment configuration, password hashing, server-side role checks, and POST requests with CSRF protection for changes.

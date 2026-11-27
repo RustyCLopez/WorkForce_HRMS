@@ -1,0 +1,291 @@
+import hashlib
+import secrets
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import wraps
+
+from flask import abort, current_app, request
+from flask_login import current_user, login_required
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from sqlalchemy import select
+
+from . import db
+from .models import Attendance, AuditLog, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, ShiftAssignment, User, utcnow
+
+PH = timezone(timedelta(hours=8))
+DEFAULT_RATES = {
+    "version": "SSS 2025 / PhilHealth 2025 / Pag-IBIG 2024 / BIR 2023",
+    "sss_rate": 0.05, "sss_min": 5000, "sss_max": 35000,
+    "philhealth_rate": 0.025, "philhealth_min": 10000, "philhealth_max": 100000,
+    "pagibig_rate": 0.02, "pagibig_low_rate": 0.01, "pagibig_max": 10000,
+    "monthly_tax": [[0, 0, 0], [20833, 0, 0.15], [33333, 1875, 0.20], [66667, 8541.80, 0.25], [166667, 33541.80, 0.30], [666667, 183541.80, 0.35]],
+    "semi_monthly_tax": [[0, 0, 0], [10417, 0, 0.15], [16667, 937.50, 0.20], [33333, 4270.70, 0.25], [83333, 16770.70, 0.30], [333333, 91770.70, 0.35]],
+}
+
+
+def local_now():
+    return datetime.now(PH).replace(tzinfo=None)
+
+
+def local_date():
+    return local_now().date()
+
+
+def local_time(value, fmt="%I:%M %p"):
+    if not value:
+        return "—"
+    return value.replace(tzinfo=timezone.utc).astimezone(PH).strftime(fmt)
+
+
+def to_utc(value):
+    return value.replace(tzinfo=PH).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def hr_required(fn):
+    @wraps(fn)
+    @login_required
+    def wrapped(*args, **kwargs):
+        if not current_user.is_hr:
+            abort(403, "This action is restricted to HR administrators.")
+        return fn(*args, **kwargs)
+    return wrapped
+
+
+def super_required(fn):
+    @wraps(fn)
+    @hr_required
+    def wrapped(*args, **kwargs):
+        if current_user.role != "super_admin":
+            abort(403, "Only a Super Admin can change system settings and user permissions.")
+        return fn(*args, **kwargs)
+    return wrapped
+
+
+def accessible_employee(employee_id):
+    employee = db.get_or_404(Employee, employee_id)
+    if not current_user.is_hr and employee.user_id != current_user.id:
+        abort(403, "You can only access your own employee record.")
+    return employee
+
+
+def audit(action, entity, before=None, after=None, reason=None):
+    db.session.add(AuditLog(actor_id=current_user.id if current_user.is_authenticated else None,
+                            action=action, entity=entity, before=before, after=after, reason=reason))
+
+
+def notify(title, message, employee=None, hr=False):
+    users = db.session.scalars(select(User).where(User.active.is_(True))).all()
+    for user in users:
+        if (hr and user.is_hr) or (employee and employee.user_id == user.id):
+            db.session.add(Notification(user_id=user.id, title=title, message=message))
+
+
+def read_date(value, label="date"):
+    try:
+        return date.fromisoformat(value)
+    except (ValueError, TypeError):
+        abort(400, f"Enter a valid {label}.")
+
+
+def money(value, label="amount", minimum=0, maximum=10000000):
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        abort(400, f"Enter a valid {label}.")
+    if not number.is_finite() or number < minimum or number > maximum:
+        abort(400, f"{label.capitalize()} must be between {minimum:,} and {maximum:,}.")
+    return number.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def shift_for(employee, day):
+    assignment = db.session.scalar(select(ShiftAssignment).where(
+        ShiftAssignment.employee_id == employee.id, ShiftAssignment.starts_on <= day,
+        ShiftAssignment.ends_on >= day).order_by(ShiftAssignment.starts_on.desc()))
+    return assignment.shift if assignment else employee.shift
+
+
+def shift_window(shift, day):
+    start = datetime.combine(day, shift.start)
+    end = datetime.combine(day, shift.end)
+    if end <= start:
+        end += timedelta(days=1)
+    return start, end
+
+
+def attendance_day(employee, at=None):
+    at = at or local_now()
+    previous = at.date() - timedelta(days=1)
+    prev_shift = shift_for(employee, previous)
+    if prev_shift and prev_shift.end <= prev_shift.start:
+        start, end = shift_window(prev_shift, previous)
+        if start <= at <= end + timedelta(hours=4):
+            return previous, prev_shift
+    return at.date(), shift_for(employee, at.date())
+
+
+def refresh_attendance(record):
+    start, end = shift_window(record.shift, record.shift_date)
+    if record.time_in:
+        local_in = record.time_in + timedelta(hours=8)
+        record.late_minutes = max(0, int((local_in - start).total_seconds() // 60))
+        if record.source != "HR Adjusted":
+            record.status = "Late" if record.late_minutes > record.shift.grace_minutes else "Present"
+    if record.time_in and record.time_out:
+        local_out = record.time_out + timedelta(hours=8)
+        record.worked_minutes = max(0, int((record.time_out - record.time_in).total_seconds() // 60) - record.shift.break_minutes)
+        record.undertime_minutes = max(0, int((end - local_out).total_seconds() // 60))
+        record.overtime_minutes = max(0, int((local_out - end).total_seconds() // 60))
+
+
+def issue_qr(employee):
+    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    if employee.status != "Active":
+        abort(400, "QR issuance is disabled for inactive employees.")
+    db.session.query(QRToken).filter_by(employee_id=employee.id, revoked=False).update({"revoked": True})
+    token = URLSafeTimedSerializer(current_app.secret_key, salt="workforce-attendance").dumps(
+        {"employee_id": employee.id, "nonce": secrets.token_urlsafe(24)})
+    expiry = utcnow() + timedelta(seconds=current_app.config["QR_EXPIRY_SECONDS"])
+    db.session.add(QRToken(employee_id=employee.id, digest=hashlib.sha256(token.encode()).hexdigest(), expires_at=expiry))
+    audit("QR issued", f"Employee {employee.number}")
+    db.session.commit()
+    return token, expiry
+
+
+def inspect_qr(token, lock=False):
+    try:
+        payload = URLSafeTimedSerializer(current_app.secret_key, salt="workforce-attendance").loads(token)
+    except BadSignature:
+        return None, None, "Invalid", "This QR code is invalid."
+    if not isinstance(payload, dict) or not isinstance(payload.get("employee_id"), int):
+        return None, None, "Invalid", "This QR code is invalid."
+    query = select(QRToken).where(QRToken.digest == hashlib.sha256(token.encode()).hexdigest())
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    qr = db.session.scalar(query)
+    employee = db.session.get(Employee, payload["employee_id"])
+    if not qr or not employee or qr.employee_id != employee.id or employee.status != "Active":
+        return employee, qr, "Invalid", "This employee QR is not valid."
+    if qr.expires_at < utcnow():
+        return employee, qr, "Expired", "This QR code expired. Generate a fresh code."
+    if qr.consumed_at:
+        return employee, qr, "Duplicate", "This QR has already been scanned. Refresh the employee QR for the next action."
+    if qr.revoked:
+        return employee, qr, "Invalid", "A newer QR code has been issued."
+    return employee, qr, None, None
+
+
+def record_scan(token):
+    employee, qr, outcome, detail = inspect_qr(token)
+    record = None
+    if not outcome:
+        # Always lock employee before QR rows, matching the issuance lock order.
+        employee = db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update().execution_options(populate_existing=True))
+        employee, qr, outcome, detail = inspect_qr(token, lock=True)
+    if not outcome:
+        open_record = db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id,
+            Attendance.time_in.is_not(None), Attendance.time_out.is_(None)).order_by(Attendance.shift_date.desc()).with_for_update())
+        day, shift = attendance_day(employee)
+        if open_record and (utcnow() - open_record.time_in) <= timedelta(hours=24):
+            day, shift = open_record.shift_date, open_record.shift
+            record = open_record
+        elif open_record:
+            outcome, detail = "Rejected", "An earlier shift is still open. Ask HR to correct the attendance record."
+        if not outcome:
+            record = record or db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date == day).with_for_update())
+            approved_leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
+                LeaveRequest.status == "Approved", LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day))
+            finalized = db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id,
+                Payroll.status == "Finalized", Payroll.starts_on <= day, Payroll.ends_on >= day))
+            if finalized:
+                outcome, detail = "Rejected", "This payroll period is finalized. HR must arrange controlled reprocessing before attendance can change."
+            elif not shift or str(day.weekday()) not in shift.weekdays.split(","):
+                outcome, detail = "Rejected", "No assigned working shift today. Ask HR to check your schedule."
+            elif approved_leave and not record:
+                outcome, detail = "Rejected", "You are on approved leave for this shift. Ask HR to review your leave first."
+            elif record and record.time_out:
+                outcome, detail = "Duplicate", "Attendance Already Completed for this shift."
+            elif record and (utcnow() - record.time_in).total_seconds() < current_app.config["SCAN_COOLDOWN_SECONDS"]:
+                outcome, detail = "Cooldown", "Please wait before scanning again. Your Time In is already recorded."
+            else:
+                start, end = shift_window(shift, day)
+                if not record and not start - timedelta(hours=2) <= local_now() <= end:
+                    outcome, detail = "Rejected", "Time In is allowed from two hours before your assigned shift until its end."
+                else:
+                    if not record:
+                        record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day, time_in=utcnow())
+                        record.shift = shift
+                        db.session.add(record)
+                        outcome, detail = "Time In", f"{employee.name} successfully clocked in."
+                    else:
+                        record.time_out = utcnow()
+                        outcome, detail = "Time Out", f"{employee.name} successfully clocked out."
+                    refresh_attendance(record)
+                    qr.consumed_at = utcnow()
+                    notify(outcome + " recorded", detail, employee=employee, hr=True)
+    db.session.add(ScanLog(employee_id=employee.id if employee else None, actor_id=current_user.id,
+                           outcome=outcome, detail=detail, device=request.user_agent.string[:180]))
+    db.session.commit()
+    return {"outcome": outcome, "message": detail, "success": outcome in {"Time In", "Time Out"}}
+
+
+def payroll_rates():
+    setting = db.session.get(Setting, "payroll_rates")
+    return setting.value if setting else DEFAULT_RATES
+
+
+def compute_payroll(employee, data):
+    frequency = data.get("frequency", "monthly")
+    if frequency not in {"monthly", "semi-monthly"}:
+        abort(400, "Select monthly or semi-monthly payroll.")
+    factor = Decimal(2 if frequency == "semi-monthly" else 1)
+    basic_monthly = money(data.get("salary", employee.salary), "monthly salary", minimum=1)
+    earnings = money(data.get("earnings", 0), "other taxable earnings")
+    non_taxable = money(data.get("non_taxable", 0), "eligible non-taxable earnings", maximum=90000)
+    other_deductions = money(data.get("deductions", 0), "other deductions")
+    overtime_hours = money(data.get("overtime_hours", 0), "approved overtime hours", maximum=200)
+    attendance_deduction = Decimal(0)
+    start = read_date(data.get("starts_on"), "period start")
+    end = read_date(data.get("ends_on"), "period end")
+    if end < start or (end - start).days > 31 or start.year != end.year:
+        abort(400, "Use a payroll period of at most 32 days within one calendar year.")
+    if (frequency == "semi-monthly" and (end - start).days > 15) or (frequency == "monthly" and (start.month != end.month)):
+        abort(400, "The selected dates must match the payroll frequency.")
+    records = db.session.scalars(select(Attendance).where(Attendance.employee_id == employee.id,
+        Attendance.shift_date.between(start, end), Attendance.time_out.is_not(None))).all()
+    available_ot = Decimal(sum(record.overtime_minutes for record in records)) / 60
+    if overtime_hours > available_ot.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
+        abort(400, f"Only {available_ot:.2f} completed attendance overtime hours are available for this period.")
+    hourly = basic_monthly / Decimal(22) / Decimal(8)
+    if data.get("use_attendance"):
+        minutes = sum(record.late_minutes + record.undertime_minutes for record in records)
+        attendance_deduction = (Decimal(minutes) / 60 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    base = (basic_monthly / factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    overtime = (overtime_hours * hourly * Decimal("1.25")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    gross = base + earnings + non_taxable + overtime
+    contribution_base = max(Decimal(0), (gross - non_taxable - attendance_deduction) * factor)
+    rates = payroll_rates()
+    dec = lambda key: Decimal(str(rates[key]))
+    msc = min(dec("sss_max"), max(dec("sss_min"), ((contribution_base + 250) // 500) * 500))
+    sss = money(msc * dec("sss_rate") / factor)
+    philhealth = money(min(dec("philhealth_max"), max(dec("philhealth_min"), basic_monthly)) * dec("philhealth_rate") / factor)
+    pg_rate = dec("pagibig_low_rate") if contribution_base <= 1500 else dec("pagibig_rate")
+    pagibig = money(min(dec("pagibig_max"), contribution_base) * pg_rate / factor)
+    taxable = max(Decimal(0), gross - non_taxable - sss - philhealth - pagibig - attendance_deduction)
+    brackets = rates["semi_monthly_tax" if frequency == "semi-monthly" else "monthly_tax"]
+    tax = Decimal(0)
+    for threshold, fixed, rate in reversed(brackets):
+        if taxable >= Decimal(str(threshold)):
+            tax = money(Decimal(str(fixed)) + (taxable - Decimal(str(threshold))) * Decimal(str(rate)))
+            break
+    deductions = sss + philhealth + pagibig + tax + other_deductions + attendance_deduction
+    if deductions > gross:
+        abort(400, "Deductions cannot exceed gross earnings.")
+    result = {"base_pay": base, "earnings": earnings, "non_taxable": non_taxable,
+        "overtime": overtime, "gross": gross, "sss": sss, "philhealth": philhealth,
+        "pagibig": pagibig, "taxable": taxable, "tax": tax, "other_deductions": other_deductions,
+        "attendance_deduction": attendance_deduction, "total_deductions": deductions,
+        "net": gross - deductions, "monthly_salary": basic_monthly, "overtime_hours": overtime_hours}
+    return {**{key: float(value) for key, value in result.items()}, "rate_version": rates["version"],
+            "attendance_records": len(records), "frequency": frequency,
+            "starts_on": start.isoformat(), "ends_on": end.isoformat(),
+            "rounding": "BIR published periodic bracket thresholds; half-up to centavos"}

@@ -1,0 +1,2 @@
+{% extends 'base.html' %}
+{% block layout %}<main class="error-page"><a class="brand" href="{{ url_for('web.dashboard') }}"><img src="{{ url_for('static',filename='logo.svg') }}" alt="" width="38" height="38">WorkForce</a><span class="error-code">{{ error.code }}</span><h1>{{ error.name }}</h1><p>{{ error.description }}</p><a class="button" href="{{ url_for('web.dashboard') }}">Back to workspace</a></main>{% endblock %}

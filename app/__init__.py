@@ -1,0 +1,181 @@
+import os
+import secrets
+from datetime import timedelta
+from pathlib import Path
+
+import click
+from dotenv import load_dotenv
+from flask import Flask, g, jsonify, request, session, url_for
+from flask_login import LoginManager, current_user
+from flask_migrate import Migrate
+from flask_sqlalchemy import SQLAlchemy
+from flask_wtf.csrf import CSRFProtect, generate_csrf
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, SQLAlchemyError, TimeoutError as DatabaseTimeoutError
+from werkzeug.exceptions import HTTPException
+
+db = SQLAlchemy()
+login_manager = LoginManager()
+login_manager.login_view = "web.login"
+migrate = Migrate()
+csrf = CSRFProtect()
+
+
+def create_app(test_config=None):
+    load_dotenv()
+    app = Flask(__name__, instance_relative_config=True)
+    secret = os.getenv("SECRET_KEY")
+    if not secret and not test_config:
+        raise RuntimeError("Set a strong SECRET_KEY and your MySQL DATABASE_URL in .env before starting WorkForce.")
+    app.config.update(
+        SECRET_KEY=secret or secrets.token_hex(32),
+        SQLALCHEMY_DATABASE_URI=os.getenv("DATABASE_URL"),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true",
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+        MAX_CONTENT_LENGTH=4 * 1024 * 1024,
+        QR_EXPIRY_SECONDS=int(os.getenv("QR_EXPIRY_SECONDS", "300")),
+        SCAN_COOLDOWN_SECONDS=int(os.getenv("SCAN_COOLDOWN_SECONDS", "60")),
+    )
+    if test_config:
+        app.config.update(test_config)
+    if not app.testing:
+        if not (app.config["SQLALCHEMY_DATABASE_URI"] or "").startswith("mysql+pymysql://"):
+            raise RuntimeError("Configure a MySQL DATABASE_URL in .env before starting WorkForce.")
+        if secret == "replace-with-a-long-random-secret" or len(secret or "") < 32:
+            raise RuntimeError("SECRET_KEY must be a random value of at least 32 characters.")
+    if (app.config["SQLALCHEMY_DATABASE_URI"] or "").startswith("mysql+pymysql://"):
+        engine_options = dict(app.config["SQLALCHEMY_ENGINE_OPTIONS"])
+        engine_options.setdefault("pool_recycle", 1800)
+        engine_options.setdefault("pool_timeout", 5)
+        connection_options = dict(engine_options.get("connect_args", {}))
+        connection_options.setdefault("connect_timeout", 5)
+        connection_options.setdefault("read_timeout", 10)
+        connection_options.setdefault("write_timeout", 10)
+        engine_options["connect_args"] = connection_options
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
+    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+    db.init_app(app)
+    login_manager.init_app(app)
+    migrate.init_app(app, db, render_as_batch=True)
+    csrf.init_app(app)
+
+    from .models import User
+    from .routes import web
+    from .services import local_date, local_time
+    app.register_blueprint(web)
+
+    @login_manager.user_loader
+    def load_user(user_id):
+        # Flask-Login also loads users while building template context. Once a
+        # connection failure is known, render the retry page without another
+        # lookup; the signed session remains intact for the next request.
+        if getattr(g, "database_unavailable", False) or getattr(g, "rendering_error", False):
+            return None
+        user = db.session.get(User, int(user_id))
+        return user if user and user.active else None
+
+    @login_manager.unauthorized_handler
+    def unauthorized():
+        if request.path.startswith("/api/"):
+            return jsonify(error="Please sign in again."), 401
+        from flask import redirect, url_for
+        return redirect(url_for("web.login"))
+
+    @app.after_request
+    def security_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; font-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
+        # Static assets must remain available even if a signed-in user's database
+        # connection fails. Checking current_user here would trigger another query.
+        if request.endpoint != "static" or response.status_code >= 400:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.errorhandler(OperationalError)
+    @app.errorhandler(InterfaceError)
+    @app.errorhandler(DatabaseTimeoutError)
+    def database_unavailable(error):
+        g.database_unavailable = True
+        try:
+            db.session.rollback()
+        except SQLAlchemyError:
+            db.session.remove()
+        original = getattr(error, "orig", None)
+        arguments = getattr(original, "args", ())
+        code = arguments[0] if arguments and isinstance(arguments[0], int) else "unavailable"
+        app.logger.warning("Database request failed: %s (code %s)", type(error).__name__, code)
+        message = "WorkForce cannot connect to the database right now. Start MySQL in XAMPP, then try again."
+        if request.path.startswith("/api/"):
+            response = jsonify(error=message, retryable=True)
+        else:
+            from flask import render_template
+            response = app.make_response(render_template("database_unavailable.html", message=message, retry_url=url_for("web.login")))
+        response.status_code = 503
+        response.headers["Retry-After"] = "15"
+        return response
+
+    @app.errorhandler(IntegrityError)
+    def integrity_error(error):
+        db.session.rollback()
+        return jsonify(error="That record already exists or changed. Refresh and try again."), 409
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        g.rendering_error = True
+        if request.path.startswith("/api/"):
+            return jsonify(error=error.description), error.code
+        from flask import render_template
+        return render_template("error.html", error=error), error.code
+
+    @app.context_processor
+    def template_context():
+        return {"csrf_token": generate_csrf(), "today": local_date(),
+                "database_unavailable": getattr(g, "database_unavailable", False),
+                "rendering_error": getattr(g, "rendering_error", False)}
+
+    app.jinja_env.filters["localtime"] = local_time
+    app.jinja_env.filters["money"] = lambda value: f"₱{float(value or 0):,.2f}"
+
+    @app.cli.command("init-db")
+    def init_db():
+        """Create the initial schema on an empty configured database."""
+        db.create_all()
+        click.echo("WorkForce tables created. Use migrations for subsequent schema changes.")
+
+    @app.cli.command("check-db")
+    def check_db():
+        """Check the configured database before starting the local application."""
+        try:
+            db.session.execute(select(User.id).limit(1)).first()
+        except (OperationalError, InterfaceError, DatabaseTimeoutError) as error:
+            db.session.rollback()
+            raise click.ClickException(
+                "The WorkForce database is unavailable. Start MySQL in XAMPP and check "
+                "the host and port in .env. On a new installation, run flask --app app db upgrade."
+            ) from None
+        click.echo(f"Database ready: {db.engine.url.host}:{db.engine.url.port or 3306}/{db.engine.url.database}")
+
+    @app.cli.command("create-admin")
+    @click.option("--email", prompt=True)
+    @click.option("--name", prompt=True)
+    @click.password_option()
+    def create_admin(email, name, password):
+        from werkzeug.security import generate_password_hash
+        if len(password) < 12:
+            raise click.ClickException("Use a password of at least 12 characters.")
+        user = User(email=email.strip().lower(), name=name.strip(), role="super_admin", password_hash=generate_password_hash(password))
+        db.session.add(user)
+        db.session.commit()
+        click.echo("Super Admin created.")
+
+    return app

@@ -1,0 +1,56 @@
+{% from 'macros.html' import icon %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{{ title|default('Welcome') }} · WorkForce</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
+{% block layout %}
+<a class="skip-link" href="#main">Skip to content</a>
+<aside class="sidebar" id="sidebar">
+  <a class="brand" href="{{ url_for('web.dashboard') }}"><img src="{{ url_for('static', filename='logo.svg') }}" alt="" width="33" height="33"><span>Work<span>Force</span><small>PEOPLE. WORK. CONNECTED.</small></span></a>
+  <div class="workspace"><span class="workspace-icon">W</span><span>WorkForce Workspace<small>Human resource management</small></span>{{ icon('chevron',14) }}</div>
+  <nav aria-label="Main navigation">
+  {% if current_user.is_hr %}
+    <p class="nav-label">WORKSPACE</p>
+    <a class="nav-item {{ 'selected' if page=='dashboard' }}" href="{{ url_for('web.dashboard') }}">{{ icon('grid') }}<span>Command Center</span></a>
+    <p class="nav-label">PEOPLE & OPERATIONS</p>
+    {% for slug,label,glyph in [('employees','Employees','users'),('attendance','Attendance','clock'),('schedules','Shift Scheduling','calendar'),('leave','Leave Management','leaf'),('payroll','Payroll','wallet')] %}
+    <a class="nav-item {{ 'selected' if page==slug }}" href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span>{% if slug=='leave' %}<span class="nav-count" data-count="pending">{{ counts.pending if counts is defined else ' ' }}</span>{% endif %}</a>
+    {% endfor %}
+    <p class="nav-label">INSIGHTS & TOOLS</p>
+    {% for slug,label,glyph in [('reports','Reports & Analytics','chart'),('scan-history','QR Scan History','qr')] %}<a class="nav-item {{ 'selected' if page==slug }}" href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
+    {% if current_user.role=='super_admin' %}
+    {% for slug,label,glyph in [('audit','Audit Trail','shield'),('settings','Settings','settings')] %}<a class="nav-item {{ 'selected' if page==slug }}" href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
+    {% endif %}
+  {% else %}
+    <p class="nav-label">MY WORKSPACE</p>
+    {% for slug,label,glyph in [('portal','My Overview','grid'),('attendance','My Attendance','clock'),('schedules','My Schedule','calendar'),('leave','My Leave','leaf'),('payroll','My Payslips','wallet')] %}<a class="nav-item {{ 'selected' if page==slug }}" href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
+  {% endif %}
+  </nav>
+  <div class="sidebar-bottom"><div class="local-note">{{ icon('shield',18) }}<div>WorkForce HRMS<small>Your people, connected</small></div></div><div class="sidebar-footer"><span class="online-dot"></span>WorkForce v1.0<span>© {{ today.year }}</span></div></div>
+</aside>
+<div class="app-shell">
+  <header class="topbar">
+    <button class="icon-button mobile-menu" id="menu-toggle" aria-label="Toggle navigation">{{ icon('menu') }}</button>
+    <div class="breadcrumb">Workspace {{ icon('chevron',13) }} <span>{{ title }}</span></div>
+    <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} {{ today.strftime('%d %b %Y') }}</span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><div class="top-user"><span class="avatar tone-0">{{ current_user.name[0] }}{{ current_user.name.split()[-1][0] }}</span><div><strong>{{ current_user.name }}</strong><small>{{ current_user.role|replace('_',' ')|title }}</small></div></div><form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
+    <section class="notification-panel" id="notification-panel" hidden><div class="panel-heading"><h3>Notifications</h3><button class="text-button" id="mark-read">Mark all read</button></div><div id="notification-list"></div></section>
+  </header>
+  <main id="main">
+    {% include 'flashes.html' %}
+    <div class="page-heading"><div><div class="eyebrow">YOUR PEOPLE, IN FOCUS</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="page-actions">{% block actions %}{% endblock %}</div></div>
+    {% block content %}{% endblock %}
+    <footer class="main-footer"><span>Made for better workdays.</span><span class="live-status"><span class="online-dot"></span><span id="live-label">Live updates every 15 seconds</span></span></footer>
+  </main>
+</div>
+{% endblock %}
+<div class="toast" id="toast" role="status" hidden></div>
+<dialog id="confirm-dialog"><div class="dialog-heading"><h2 id="confirm-title">Confirm action</h2></div><p id="confirm-message"></p><div class="dialog-actions"><button class="button secondary" data-close>Cancel</button><button class="button" id="confirm-accept">Confirm</button></div></dialog>
+{% block dialogs %}{% endblock %}
+</body></html>

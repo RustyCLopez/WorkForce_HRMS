@@ -1,0 +1,759 @@
+import base64
+import csv
+import io
+import json
+import os
+import re
+from collections import Counter
+from datetime import datetime, timedelta
+from decimal import Decimal
+from urllib.parse import unquote, urlparse
+
+import qrcode
+import qrcode.image.svg
+from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask_login import current_user, login_required, login_user, logout_user
+from PIL import Image, ImageOps, UnidentifiedImageError
+from sqlalchemy import or_, select
+from werkzeug.datastructures import MultiDict
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from . import db
+from .forms import EmployeeForm, LeaveForm, LoginForm
+from .models import Attendance, AuditLog, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
+from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, read_date, record_scan, refresh_attendance, shift_for, shift_window, super_required, to_utc
+
+web = Blueprint("web", __name__)
+PAGES = {
+    "dashboard": ("HR Command Center", "A clear view of your people, all in one place."),
+    "employees": ("Employees", "Your people. Their details. One organized directory."),
+    "attendance": ("Attendance", "Follow every shift, from the first scan to Time Out."),
+    "schedules": ("Shift Scheduling", "Plan your team's time and keep everyone in sync."),
+    "leave": ("Leave Management", "Make time off simple for your team."),
+    "payroll": ("Payroll", "From attendance to take-home pay, with clarity."),
+    "reports": ("Reports & Analytics", "Turn your workforce records into useful insights."),
+    "scan-history": ("QR Scan History", "A complete trail of attendance scans and outcomes."),
+    "portal": ("My Workspace", "Your workday, schedule, and essentials."),
+    "audit": ("Audit Trail", "See who changed what, when, and why."),
+    "settings": ("Settings", "Manage access and configure payroll contribution tables."),
+}
+
+
+def payload():
+    data = request.get_json(silent=True) if request.is_json else request.form.to_dict()
+    if not isinstance(data, dict):
+        abort(400, "Send a valid form or JSON object.")
+    return data
+
+
+def text_value(data, field, minimum=1, maximum=160):
+    value = data.get(field, "")
+    if not isinstance(value, str) or not minimum <= len(value.strip()) <= maximum:
+        abort(400, f"Enter {field.replace('_', ' ')} between {minimum} and {maximum} characters.")
+    return value.strip()
+
+
+def integer(value, label, minimum=1, maximum=10000000):
+    try:
+        result = int(value)
+    except (ValueError, TypeError):
+        abort(400, f"Enter a valid {label}.")
+    if not minimum <= result <= maximum:
+        abort(400, f"{label.capitalize()} is out of range.")
+    return result
+
+
+def validate_form(form_class, data):
+    # Global Flask-WTF CSRFProtect has already validated the request token.
+    form = form_class(MultiDict(data), meta={"csrf": False})
+    if not form.validate():
+        abort(400, " ".join(f"{name.replace('_', ' ').capitalize()}: {errors[0]}" for name, errors in form.errors.items()))
+    return form
+
+
+def employee_query():
+    query = select(Employee)
+    if not current_user.is_hr:
+        query = query.where(Employee.user_id == current_user.id)
+    return query.order_by(Employee.name)
+
+
+def owned_query(model):
+    query = select(model)
+    if not current_user.is_hr:
+        query = query.join(Employee, model.employee_id == Employee.id).where(Employee.user_id == current_user.id)
+    return query
+
+
+def employee_json(employee):
+    return {"id": employee.id, "number": employee.number, "name": employee.name, "email": employee.email,
+            "department": employee.department, "position": employee.position, "status": employee.status,
+            "salary": float(employee.salary), "hired_on": employee.hired_on.isoformat(),
+            "employment_type": employee.employment_type, "shift_id": employee.shift_id,
+            "public_id": employee.public_id, "photo": employee.photo}
+
+
+@web.route("/login", methods=["GET", "POST"])
+def login():
+    if current_user.is_authenticated:
+        return redirect(url_for("web.dashboard"))
+    form = LoginForm()
+    if form.validate_on_submit():
+        user = db.session.scalar(select(User).where(User.email == form.email.data.lower()))
+        if user and user.locked_until and user.locked_until > utcnow():
+            flash("Too many attempts. Please try again after 15 minutes.", "danger")
+        elif user and user.active and check_password_hash(user.password_hash, form.password.data):
+            session.clear()
+            login_user(user)
+            session.permanent = True
+            user.failed_logins = 0
+            user.locked_until = None
+            audit("Signed in", f"User {user.email}")
+            db.session.commit()
+            flash(f"Welcome back, {user.name.split()[0]}!", "success")
+            return redirect(url_for("web.dashboard"))
+        else:
+            if user:
+                user.failed_logins += 1
+                if user.failed_logins >= 5:
+                    user.locked_until = utcnow() + timedelta(minutes=15)
+                    user.failed_logins = 0
+                db.session.commit()
+            flash("The email or password is incorrect, or the account is inactive.", "danger")
+    return render_template("login.html", form=form)
+
+
+@web.post("/logout")
+@login_required
+def logout():
+    audit("Signed out", f"User {current_user.email}")
+    db.session.commit()
+    logout_user()
+    session.clear()
+    flash("You have been signed out.", "info")
+    return redirect(url_for("web.login"))
+
+
+def dashboard_data():
+    employees = db.session.scalars(employee_query()).all()
+    active = [e for e in employees if e.status == "Active"]
+    day = local_date()
+    records = db.session.scalars(owned_query(Attendance).where(Attendance.shift_date == day)).all()
+    leaves = db.session.scalars(owned_query(LeaveRequest).where(LeaveRequest.status == "Approved",
+        LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day)).all()
+    absent = 0
+    recorded = {r.employee_id for r in records}
+    on_leave = {leave.employee_id for leave in leaves}
+    for employee in active:
+        shift = shift_for(employee, day)
+        if shift and str(day.weekday()) in shift.weekdays.split(",") and employee.id not in recorded | on_leave:
+            start, _ = shift_window(shift, day)
+            if local_now() > start + timedelta(minutes=shift.grace_minutes):
+                absent += 1
+    counts = {"employees": len(employees), "active": len(active), "present": len(records),
+        "late": sum(r.status == "Late" for r in records), "absent": absent, "leave": len(on_leave),
+        "pending": db.session.query(LeaveRequest).filter_by(status="Pending").count() if current_user.is_hr else 0,
+        "clocked_out": sum(r.time_out is not None for r in records)}
+    departments = Counter(e.department for e in active)
+    latest_scans = db.session.scalars(owned_query(ScanLog).order_by(ScanLog.id.desc()).limit(6)).all()
+    payrolls = db.session.scalars(owned_query(Payroll).where(Payroll.ends_on >= day.replace(day=1))).all()
+    return {"counts": counts, "departments": departments, "recent_scans": latest_scans,
+            "recent_leaves": db.session.scalars(owned_query(LeaveRequest).order_by(LeaveRequest.id.desc()).limit(4)).all(),
+            "payroll_total": sum(p.figures["net"] for p in payrolls), "payroll_count": len(payrolls),
+            "active_employees": active, "today_records": records}
+
+
+def attendance_context(day, q="", status=""):
+    employees = db.session.scalars(employee_query()).all()
+    records = db.session.scalars(owned_query(Attendance).where(Attendance.shift_date == day).order_by(Attendance.time_in.desc())).all()
+    recorded = {r.employee_id for r in records}
+    leave_ids = set(db.session.scalars(select(LeaveRequest.employee_id).where(LeaveRequest.status == "Approved",
+        LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day)).all())
+    missing = []
+    for employee in employees:
+        if employee.id in recorded or employee.status != "Active" or (q and q.lower() not in employee.name.lower()):
+            continue
+        shift = shift_for(employee, day)
+        if not shift or str(day.weekday()) not in shift.weekdays.split(","):
+            continue
+        start, end = shift_window(shift, day)
+        state = "On Leave" if employee.id in leave_ids else "Absent" if local_now() > start + timedelta(minutes=shift.grace_minutes) else "Scheduled"
+        if not status or status == state:
+            missing.append({"employee": employee, "shift": shift, "status": state})
+    return {"records": [r for r in records if (not q or q.lower() in r.employee.name.lower()) and (not status or status == r.status)], "unrecorded": missing}
+
+
+@web.get("/")
+@web.get("/dashboard")
+@login_required
+def dashboard():
+    if not current_user.is_hr:
+        return redirect(url_for("web.page", page="portal"))
+    return render_template("dashboard.html", page="dashboard", title=PAGES["dashboard"][0], subtitle=PAGES["dashboard"][1], **dashboard_data())
+
+
+@web.get("/<page>")
+@login_required
+def page(page):
+    if page not in PAGES or page == "dashboard":
+        abort(404)
+    if not current_user.is_hr and page not in {"portal", "leave", "attendance", "schedules", "payroll"}:
+        abort(403, "This page is restricted to HR administrators.")
+    if page in {"settings", "audit"} and current_user.role != "super_admin":
+        abort(403, "Only a Super Admin can access this page.")
+    employees = db.session.scalars(employee_query()).all()
+    q = request.args.get("q", "").strip()[:120]
+    department = request.args.get("department", "")[:80]
+    status = request.args.get("status", "")[:32]
+    selected_date = read_date(request.args.get("date", local_date().isoformat()))
+    context = dict(page=page, title=PAGES[page][0], subtitle=PAGES[page][1], employees=employees,
+        shifts=db.session.scalars(select(Shift).order_by(Shift.start)).all(), q=q, department=department,
+        departments=sorted({e.department for e in employees}), selected_date=selected_date,
+        status_filter=status, employee_form=EmployeeForm(), leave_form=LeaveForm())
+    if page == "employees":
+        context["filtered_employees"] = [e for e in employees if (not q or q.lower() in f"{e.name} {e.number} {e.email} {e.position}".lower()) and (not department or department == e.department) and (not status or e.status == status)]
+    elif page == "attendance":
+        context.update(attendance_context(selected_date, q, status))
+    elif page == "schedules":
+        monday = selected_date - timedelta(days=selected_date.weekday())
+        context["week_days"] = [monday + timedelta(days=i) for i in range(7)]
+        context["shift_for"] = shift_for
+        context["assignments"] = db.session.scalars(owned_query(ShiftAssignment).order_by(ShiftAssignment.starts_on.desc()).limit(40)).all()
+    elif page == "leave":
+        context["leaves"] = db.session.scalars(owned_query(LeaveRequest).order_by(LeaveRequest.id.desc())).all()
+        context["leaves"] = [l for l in context["leaves"] if not status or l.status == status]
+    elif page == "payroll":
+        context["payrolls"] = db.session.scalars(owned_query(Payroll).order_by(Payroll.id.desc())).all()
+        context["rates"] = payroll_rates()
+    elif page == "scan-history":
+        query = owned_query(ScanLog).order_by(ScanLog.id.desc()).limit(200)
+        context["scans"] = [r for r in db.session.scalars(query).all() if not q or q.lower() in f"{r.employee.name if r.employee else ''} {r.outcome}".lower()]
+    elif page == "portal":
+        employee = current_user.employee
+        context["employee"] = employee
+        if employee:
+            context["personal_records"] = db.session.scalars(select(Attendance).where(Attendance.employee_id == employee.id).order_by(Attendance.shift_date.desc()).limit(7)).all()
+            context["personal_payrolls"] = db.session.scalars(select(Payroll).where(Payroll.employee_id == employee.id, Payroll.status == "Finalized").order_by(Payroll.id.desc()).limit(4)).all()
+            context["personal_shift"] = shift_for(employee, local_date())
+            used = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
+                LeaveRequest.status == "Approved", LeaveRequest.kind != "Unpaid", LeaveRequest.starts_on >= local_date().replace(month=1, day=1))).all()
+            context["leave_balance"] = max(0, employee.leave_allowance - sum(l.days for l in used))
+    elif page == "reports":
+        context.update(dashboard_data())
+    elif page == "audit":
+        context["logs"] = db.session.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(200)).all()
+    elif page == "settings":
+        context["users"] = db.session.scalars(select(User).order_by(User.name)).all()
+        context["rates_json"] = json.dumps(payroll_rates(), indent=2)
+    return render_template("module.html", **context)
+
+
+@web.get("/api/snapshot")
+@login_required
+def snapshot():
+    notifications = db.session.scalars(select(Notification).where(Notification.user_id == current_user.id).order_by(Notification.id.desc()).limit(12)).all()
+    result = {"notifications": [{"id": n.id, "title": n.title, "message": n.message, "read": n.read, "time": local_time(n.created_at)} for n in notifications],
+              "unread": db.session.query(Notification).filter_by(user_id=current_user.id, read=False).count(), "updated_at": local_time(utcnow(), "%I:%M:%S %p")}
+    if current_user.is_hr:
+        data = dashboard_data()
+        result["counts"] = data["counts"]
+        result["departments"] = list(data["departments"].items())
+        result["scans"] = [{"name": s.employee.name if s.employee else "Unknown QR", "outcome": s.outcome, "time": local_time(s.created_at)} for s in data["recent_scans"]]
+    return jsonify(result)
+
+
+@web.get("/api/attendance/live")
+@login_required
+def live_attendance():
+    day = read_date(request.args.get("date", local_date().isoformat()))
+    context = attendance_context(day, request.args.get("q", "")[:120], request.args.get("status", "")[:32])
+    return jsonify(html=render_template("attendance_rows.html", **context))
+
+
+@web.post("/api/notifications/read")
+@login_required
+def notifications_read():
+    db.session.query(Notification).filter_by(user_id=current_user.id, read=False).update({"read": True})
+    db.session.commit()
+    return jsonify(message="Notifications marked as read.")
+
+
+@web.get("/api/employees/<int:employee_id>")
+@login_required
+def get_employee(employee_id):
+    return jsonify(employee_json(accessible_employee(employee_id)))
+
+
+@web.post("/api/employees")
+@web.post("/api/employees/<int:employee_id>")
+@hr_required
+def save_employee(employee_id=None):
+    data = payload()
+    form = validate_form(EmployeeForm, data)
+    employee = db.get_or_404(Employee, employee_id) if employee_id else Employee()
+    if employee_id and employee.user and employee.user.role != "employee" and current_user.role != "super_admin":
+        abort(403, "Only a Super Admin may edit an employee linked to an administrator account.")
+    if employee_id and employee.user_id == current_user.id and form.status.data != "Active":
+        abort(400, "You cannot deactivate your own account.")
+    before = employee_json(employee) if employee_id else None
+    email = form.email.data.lower()
+    conflict = db.session.scalar(select(Employee).where(or_(Employee.email == email, Employee.number == form.number.data), Employee.id != employee_id))
+    if conflict:
+        abort(409, "The employee number or email is already in use.")
+    for name in ("number", "name", "department", "position", "hired_on", "employment_type", "status"):
+        setattr(employee, name, getattr(form, name).data)
+    employee.email = email
+    employee.salary = money(form.salary.data, "salary", minimum=1)
+    employee.shift_id = integer(data.get("shift_id"), "shift")
+    db.get_or_404(Shift, employee.shift_id)
+    if employee.user:
+        conflict_user = db.session.scalar(select(User).where(User.email == email, User.id != employee.user_id))
+        if conflict_user:
+            abort(409, "That email belongs to another user account.")
+        employee.user.name, employee.user.email = employee.name, email
+        employee.user.active = employee.status == "Active"
+        if form.password.data:
+            employee.user.password_hash = generate_password_hash(form.password.data)
+    else:
+        account = db.session.scalar(select(User).where(User.email == email).with_for_update())
+        if account:
+            if account.role != "employee" or account.employee or not account.active:
+                abort(409, "That email belongs to another user account.")
+            employee.user = account
+            account.name = employee.name
+            account.active = employee.status == "Active"
+            if form.password.data:
+                account.password_hash = generate_password_hash(form.password.data)
+        elif form.password.data:
+            employee.user = User(name=employee.name, email=email, role="employee", active=employee.status == "Active", password_hash=generate_password_hash(form.password.data))
+    db.session.add(employee)
+    db.session.flush()
+    audit("Employee updated" if employee_id else "Employee created", f"Employee {employee.number}", before=before, after=employee_json(employee))
+    db.session.commit()
+    return jsonify(message="Employee saved successfully.", id=employee.id)
+
+
+@web.post("/api/employees/<int:employee_id>/deactivate")
+@hr_required
+def deactivate_employee(employee_id):
+    employee = db.get_or_404(Employee, employee_id)
+    if employee.user and employee.user.role != "employee" and current_user.role != "super_admin":
+        abort(403, "Only a Super Admin may deactivate an employee linked to an administrator account.")
+    if employee.user_id == current_user.id:
+        abort(400, "You cannot deactivate your own account.")
+    employee.status = "Inactive"
+    if employee.user:
+        employee.user.active = False
+    db.session.query(QRToken).filter_by(employee_id=employee.id).update({"revoked": True})
+    audit("Employee deactivated", f"Employee {employee.number}")
+    db.session.commit()
+    return jsonify(message="Employee deactivated. Historical records are preserved.")
+
+
+@web.post("/api/employees/<int:employee_id>/photo")
+@hr_required
+def employee_photo(employee_id):
+    employee = db.get_or_404(Employee, employee_id)
+    upload = request.files.get("photo")
+    if not upload:
+        abort(400, "Choose a PNG, JPG, or WebP photo.")
+    try:
+        with Image.open(upload.stream) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 16000000:
+                abort(400, "Use a PNG, JPG, or WebP image smaller than 16 megapixels.")
+            image = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), (240, 240))
+            output = io.BytesIO()
+            image.save(output, format="JPEG", quality=85)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        abort(400, "That file is not a supported image.")
+    employee.photo = "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode()
+    audit("Employee photo updated", f"Employee {employee.number}")
+    db.session.commit()
+    return jsonify(message="Employee photo updated.")
+
+
+@web.post("/api/qr/<int:employee_id>")
+@login_required
+def qr_issue(employee_id):
+    employee = accessible_employee(employee_id)
+    token, expiry = issue_qr(employee)
+    base = os.getenv("QR_BASE_URL", "").rstrip("/")
+    url = base + url_for("web.verify_qr", token=token) if base else url_for("web.verify_qr", token=token, _external=True)
+    image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=6, border=4)
+    output = io.BytesIO()
+    image.save(output)
+    return jsonify(token=token, url=url, image="data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode(),
+                   expires_in=current_app.config["QR_EXPIRY_SECONDS"], expires_at=expiry.isoformat() + "Z")
+
+
+@web.post("/api/scan")
+@hr_required
+def scan():
+    data = payload()
+    token = text_value(data, "token", maximum=2000)
+    if "/verify/" in token:
+        token = unquote(urlparse(token).path.split("/verify/", 1)[-1])
+    result = record_scan(token)
+    return jsonify(result), 200 if result["success"] else 422
+
+
+@web.get("/verify/<token>")
+def verify_qr(token):
+    employee, qr, outcome, detail = inspect_qr(token)
+    return render_template("digital_id.html", employee=employee if not outcome else None,
+        token=token, outcome=outcome, detail=detail, attendance_qr=True), 200 if not outcome else 410
+
+
+@web.get("/id/<public_id>")
+def digital_id(public_id):
+    employee = db.session.scalar(select(Employee).where(Employee.public_id == public_id, Employee.status == "Active"))
+    if not employee:
+        abort(404)
+    return render_template("digital_id.html", employee=employee, attendance_qr=False)
+
+
+@web.post("/api/attendance/override")
+@hr_required
+def override_attendance():
+    data = payload()
+    employee = db.get_or_404(Employee, integer(data.get("employee_id"), "employee"))
+    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    day = read_date(data.get("date"), "attendance date")
+    reason = text_value(data, "reason", 10, 1000)
+    category = data.get("category")
+    if category not in {"Business meeting", "Client visit", "Company errand", "Fieldwork", "Missed scan", "Other authorized work"}:
+        abort(400, "Select a valid attendance adjustment category.")
+    if db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id, Payroll.status == "Finalized", Payroll.starts_on <= day, Payroll.ends_on >= day)):
+        abort(409, "This period has finalized payroll. A Super Admin must reopen it with a reason before attendance can change.")
+    shift = shift_for(employee, day)
+    if not shift:
+        abort(400, "Assign a shift to this employee first.")
+    try:
+        local_in = datetime.fromisoformat(data.get("time_in", ""))
+        local_out = datetime.fromisoformat(data["time_out"]) if data.get("time_out") else None
+        if local_in.tzinfo or (local_out and local_out.tzinfo):
+            abort(400, "Enter attendance times as Philippine local times without a timezone suffix.")
+        time_in = to_utc(local_in)
+        time_out = to_utc(local_out) if local_out else None
+    except (ValueError, TypeError):
+        abort(400, "Enter a valid Time In and optional Time Out.")
+    start, end = shift_window(shift, day)
+    if not to_utc(start - timedelta(hours=4)) <= time_in <= to_utc(end):
+        abort(400, "Time In must belong to the selected shift.")
+    if time_out and (time_out <= time_in or time_out - time_in > timedelta(hours=24)):
+        abort(400, "Time Out must be after Time In and within 24 hours.")
+    if time_in > utcnow() or (time_out and time_out > utcnow()):
+        abort(400, "Attendance corrections cannot record future times.")
+    record = db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date == day).with_for_update())
+    overlap = db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id,
+        Attendance.shift_date != day, Attendance.time_in < (time_out or time_in + timedelta(seconds=1)),
+        or_(Attendance.time_out.is_(None), Attendance.time_out > time_in)))
+    if overlap:
+        abort(409, "This correction overlaps another attendance entry.")
+    before = {"time_in": record.time_in.isoformat() if record.time_in else None, "time_out": record.time_out.isoformat() if record.time_out else None, "source": record.source} if record else None
+    if not record:
+        record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day)
+        record.shift = shift
+        db.session.add(record)
+    record.time_in, record.time_out = time_in, time_out
+    record.source = "HR Adjusted"
+    record.status = "HR Adjusted" if category == "Missed scan" else "Official Business"
+    refresh_attendance(record)
+    audit("Attendance override", f"{employee.number} / {day}", before=before,
+        after={"time_in": time_in.isoformat(), "time_out": time_out.isoformat() if time_out else None, "category": category}, reason=reason)
+    notify("Attendance adjusted", f"HR updated your attendance for {day}: {category}.", employee=employee, hr=True)
+    db.session.commit()
+    return jsonify(message="Attendance updated. The original values are retained in the audit trail.")
+
+
+@web.post("/api/shifts")
+@hr_required
+def save_shift():
+    data = payload()
+    name = text_value(data, "name", 2, 80)
+    try:
+        start = datetime.strptime(data.get("start", ""), "%H:%M").time()
+        end = datetime.strptime(data.get("end", ""), "%H:%M").time()
+    except (ValueError, TypeError):
+        abort(400, "Enter valid shift times.")
+    break_minutes = integer(data.get("break_minutes", 60), "break minutes", 0, 180)
+    grace = integer(data.get("grace_minutes", 15), "grace minutes", 0, 60)
+    weekdays = data.get("weekdays", "0,1,2,3,4")
+    if not isinstance(weekdays, str) or not re.fullmatch(r"[0-6](,[0-6])*", weekdays):
+        abort(400, "Weekdays must be comma-separated numbers from 0 (Monday) to 6 (Sunday).")
+    shift = Shift(name=name, start=start, end=end, break_minutes=break_minutes, grace_minutes=grace, weekdays=weekdays)
+    window_start, window_end = shift_window(shift, local_date())
+    if (window_end - window_start).total_seconds() / 60 <= break_minutes:
+        abort(400, "Break duration must be shorter than the shift.")
+    db.session.add(shift)
+    audit("Shift created", name)
+    db.session.commit()
+    return jsonify(message="Shift created.")
+
+
+@web.post("/api/schedules")
+@hr_required
+def assign_schedule():
+    data = payload()
+    employee = db.get_or_404(Employee, integer(data.get("employee_id"), "employee"))
+    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    shift = db.get_or_404(Shift, integer(data.get("shift_id"), "shift"))
+    start, end = read_date(data.get("starts_on")), read_date(data.get("ends_on"))
+    if end < start or (end - start).days > 366:
+        abort(400, "Use an assignment range of at most one year.")
+    if db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date.between(start, end))):
+        abort(409, "This range already has attendance records. Start the new assignment after recorded shifts.")
+    if db.session.scalar(select(ShiftAssignment).where(ShiftAssignment.employee_id == employee.id, ShiftAssignment.starts_on <= end, ShiftAssignment.ends_on >= start)):
+        abort(409, "This assignment overlaps an existing assignment. Choose a different date range.")
+    db.session.add(ShiftAssignment(employee_id=employee.id, shift_id=shift.id, starts_on=start, ends_on=end))
+    audit("Shift assigned", employee.number, after={"shift": shift.name, "start": str(start), "end": str(end)})
+    notify("Schedule updated", f"{shift.name} assigned for {start} to {end}.", employee=employee)
+    db.session.commit()
+    return jsonify(message="Shift assignment saved.")
+
+
+@web.post("/api/leave")
+@login_required
+def request_leave():
+    data = payload()
+    form = validate_form(LeaveForm, data)
+    employee = accessible_employee(integer(data.get("employee_id"), "employee"))
+    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    start, end = form.starts_on.data, form.ends_on.data
+    if start < local_date() or end < start or (end - start).days > 365 or start.year != end.year:
+        abort(400, "Choose a current or future leave period within one calendar year.")
+    existing = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
+        LeaveRequest.status.in_(["Pending", "Approved"]), LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start))
+    if existing:
+        abort(409, "This leave overlaps an existing pending or approved request.")
+    days = sum(1 for i in range((end - start).days + 1) if (lambda d: shift_for(employee, d) and str(d.weekday()) in shift_for(employee, d).weekdays.split(","))(start + timedelta(days=i)))
+    if not days:
+        abort(400, "This date range has no scheduled working days.")
+    used = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
+        LeaveRequest.status.in_(["Pending", "Approved"]), LeaveRequest.kind != "Unpaid",
+        LeaveRequest.starts_on.between(start.replace(month=1, day=1), start.replace(month=12, day=31)))).all()
+    if form.kind.data != "Unpaid" and sum(l.days for l in used) + days > employee.leave_allowance:
+        abort(400, "This request exceeds the remaining annual leave allowance.")
+    leave = LeaveRequest(employee_id=employee.id, kind=form.kind.data, starts_on=start, ends_on=end, days=days, reason=form.reason.data)
+    db.session.add(leave)
+    notify("New leave request", f"{employee.name} requested {days} day(s) of {leave.kind.lower()} leave.", hr=True)
+    audit("Leave requested", employee.number, after={"start": str(start), "end": str(end), "days": days})
+    db.session.commit()
+    return jsonify(message="Leave request submitted for HR review.")
+
+
+@web.post("/api/leave/<int:leave_id>/decision")
+@hr_required
+def leave_decision(leave_id):
+    leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.id == leave_id).with_for_update())
+    if not leave:
+        abort(404)
+    data = payload()
+    decision = data.get("decision")
+    if decision not in {"Approved", "Rejected"} or leave.status != "Pending":
+        abort(409, "Only pending requests can be approved or rejected.")
+    if leave.employee.user_id == current_user.id:
+        abort(403, "Another HR administrator must review your own leave.")
+    if decision == "Approved" and db.session.scalar(select(Attendance).where(Attendance.employee_id == leave.employee_id, Attendance.shift_date.between(leave.starts_on, leave.ends_on))):
+        abort(409, "Attendance exists during this leave period. Review the request before approving.")
+    leave.status, leave.reviewed_by = decision, current_user.id
+    audit("Leave " + decision.lower(), f"Leave {leave.id}", after={"status": decision})
+    notify("Leave " + decision.lower(), f"Your {leave.kind.lower()} leave for {leave.starts_on} to {leave.ends_on} was {decision.lower()}.", employee=leave.employee)
+    db.session.commit()
+    return jsonify(message=f"Leave request {decision.lower()}.")
+
+
+@web.post("/api/payroll/preview")
+@hr_required
+def payroll_preview():
+    data = payload()
+    employee = db.get_or_404(Employee, integer(data.get("employee_id"), "employee"))
+    return jsonify(compute_payroll(employee, data))
+
+
+@web.post("/api/payroll")
+@hr_required
+def save_payroll():
+    data = payload()
+    employee = db.get_or_404(Employee, integer(data.get("employee_id"), "employee"))
+    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    figures = compute_payroll(employee, data)
+    start, end = read_date(figures["starts_on"]), read_date(figures["ends_on"])
+    payroll = db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id, Payroll.starts_on <= end, Payroll.ends_on >= start).with_for_update())
+    if payroll and (payroll.status == "Finalized" or payroll.starts_on != start or payroll.ends_on != end):
+        abort(409, "This overlaps an existing payroll period or finalized payroll. Review the payroll history.")
+    status = data.get("status", "Draft")
+    if status not in {"Draft", "Finalized"}:
+        abort(400, "Select Draft or Finalized.")
+    already_exempt = db.session.scalars(select(Payroll).where(Payroll.employee_id == employee.id,
+        Payroll.status == "Finalized", Payroll.starts_on >= start.replace(month=1, day=1),
+        Payroll.ends_on <= start.replace(month=12, day=31), Payroll.id != (payroll.id if payroll else 0))).all()
+    if sum(p.figures.get("non_taxable", 0) for p in already_exempt) + figures["non_taxable"] > 90000:
+        abort(400, "These non-taxable earnings exceed the tracked PHP 90,000 annual benefits exemption. Review the taxable classification.")
+    if not payroll:
+        payroll = Payroll(employee_id=employee.id, starts_on=start, ends_on=end, created_by=current_user.id)
+        db.session.add(payroll)
+    before = payroll.figures
+    payroll.frequency, payroll.figures, payroll.status = figures["frequency"], figures, status
+    audit("Payroll " + status.lower(), f"{employee.number} / {start} to {end}", before=before, after=figures)
+    if status == "Finalized":
+        notify("Your payslip is ready", f"View your payslip for {start} to {end} in My Workspace.", employee=employee)
+    db.session.commit()
+    return jsonify(message=f"Payroll {status.lower()} saved after server validation.", id=payroll.id)
+
+
+@web.post("/api/payroll/<int:payroll_id>/reopen")
+@super_required
+def reopen_payroll(payroll_id):
+    payroll = db.get_or_404(Payroll, payroll_id)
+    reason = text_value(payload(), "reason", 10, 1000)
+    payroll.status = "Draft"
+    audit("Finalized payroll reopened", f"Payroll {payroll.id}", before=payroll.figures, reason=reason)
+    db.session.commit()
+    return jsonify(message="Payroll reopened as a draft. Recalculate and finalize after corrections.")
+
+
+@web.get("/payslips/<int:payroll_id>.pdf")
+@login_required
+def payslip(payroll_id):
+    payroll = db.get_or_404(Payroll, payroll_id)
+    accessible_employee(payroll.employee_id)
+    if not current_user.is_hr and payroll.status != "Finalized":
+        abort(403, "Your payslip becomes available after payroll is finalized.")
+    from .reports import payslip_pdf
+    audit("Payslip downloaded", f"Payroll {payroll.id}")
+    db.session.commit()
+    return send_file(payslip_pdf(payroll), mimetype="application/pdf", as_attachment=True,
+        download_name=f"WorkForce-{payroll.employee.number}-{payroll.ends_on}.pdf")
+
+
+def report_records(kind):
+    start = read_date(request.args.get("start", local_date().replace(day=1).isoformat()))
+    end = read_date(request.args.get("end", local_date().isoformat()))
+    if end < start or (end - start).days > 366:
+        abort(400, "Select a report range of up to one year.")
+    if kind == "employees":
+        rows = [[e.number, e.name, e.department, e.position, e.status, str(e.hired_on)] for e in db.session.scalars(select(Employee).order_by(Employee.name)).all()]
+        return ["Employee ID", "Name", "Department", "Position", "Status", "Hired"], rows
+    if kind == "attendance":
+        records = db.session.scalars(select(Attendance).where(Attendance.shift_date.between(start, end)).order_by(Attendance.shift_date.desc())).all()
+        return ["Employee", "Date", "Time In", "Time Out", "Status", "Worked hours"], [[r.employee.name, str(r.shift_date), local_time(r.time_in), local_time(r.time_out), r.status, f"{r.worked_minutes / 60:.2f}"] for r in records]
+    if kind == "leave":
+        records = db.session.scalars(select(LeaveRequest).where(LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start)).all()
+        return ["Employee", "Type", "Start", "End", "Days", "Status"], [[r.employee.name, r.kind, str(r.starts_on), str(r.ends_on), r.days, r.status] for r in records]
+    if kind == "payroll":
+        records = db.session.scalars(select(Payroll).where(Payroll.starts_on <= end, Payroll.ends_on >= start)).all()
+        return ["Employee", "Start", "End", "Gross (PHP)", "Deductions (PHP)", "Net (PHP)", "Status"], [[r.employee.name, str(r.starts_on), str(r.ends_on), f"{r.figures['gross']:.2f}", f"{r.figures['total_deductions']:.2f}", f"{r.figures['net']:.2f}", r.status] for r in records]
+    abort(404)
+
+
+@web.get("/reports/<kind>.<format>")
+@hr_required
+def export_report(kind, format):
+    headers, rows = report_records(kind)
+    audit("Report exported", kind, after={"format": format, "rows": len(rows)})
+    db.session.commit()
+    if format == "csv":
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(headers)
+        # Guard spreadsheet formula injection from user-entered fields.
+        writer.writerows([["'" + str(cell) if str(cell).startswith(("=", "+", "-", "@", "\t", "\r")) else cell for cell in row] for row in rows])
+        return send_file(io.BytesIO(output.getvalue().encode("utf-8-sig")), mimetype="text/csv", as_attachment=True, download_name=f"WorkForce-{kind}.csv")
+    if format == "pdf":
+        from .reports import report_pdf
+        return send_file(report_pdf(kind, headers, rows), mimetype="application/pdf", as_attachment=True, download_name=f"WorkForce-{kind}.pdf")
+    abort(404)
+
+
+@web.post("/api/settings/rates")
+@super_required
+def save_rates():
+    data = payload()
+    rates = data.get("rates")
+    if not isinstance(rates, dict) or set(rates) != set(DEFAULT_RATES):
+        abort(400, "Provide all existing rate table keys without adding new keys.")
+    text_value(rates, "version", 5, 180)
+    for key in DEFAULT_RATES:
+        if key == "version" or key.endswith("_tax"):
+            continue
+        money(rates[key], key, minimum=0.0001 if "rate" in key else 1, maximum=1 if "rate" in key else 1000000)
+    for key in ["sss", "philhealth"]:
+        if float(rates[key + "_min"]) > float(rates[key + "_max"]):
+            abort(400, "Contribution floors must be below contribution ceilings.")
+    for key in ("monthly_tax", "semi_monthly_tax"):
+        rows = rates[key]
+        if not isinstance(rows, list) or len(rows) != 6:
+            abort(400, "Each withholding table must contain six bracket rows.")
+        previous = -1
+        for row in rows:
+            if not isinstance(row, list) or len(row) != 3:
+                abort(400, "A tax row needs threshold, fixed tax, and rate.")
+            threshold, fixed, rate = [money(v, "tax bracket", maximum=10000000) for v in row]
+            if threshold <= previous or rate > 1:
+                abort(400, "Tax thresholds must increase and rates must be between 0 and 1.")
+            previous = threshold
+        if rows[0] != [0, 0, 0]:
+            abort(400, "The first bracket must be [0, 0, 0].")
+    previous = payroll_rates()
+    setting = db.session.get(Setting, "payroll_rates") or Setting(key="payroll_rates")
+    setting.value = rates
+    db.session.add(setting)
+    audit("Payroll rates updated", "Payroll settings", before=previous, after=rates, reason=text_value(data, "reason", 10, 1000))
+    db.session.commit()
+    return jsonify(message="Contribution settings updated. Saved payslip snapshots are preserved.")
+
+
+@web.post("/api/users")
+@super_required
+def save_user():
+    data = payload()
+    name = text_value(data, "name", 2, 120)
+    email = text_value(data, "email", 5, 160).lower()
+    from email_validator import EmailNotValidError, validate_email
+    try:
+        validate_email(email, check_deliverability=False)
+    except EmailNotValidError:
+        abort(400, "Enter a valid email address.")
+    password = text_value(data, "password", 12, 200)
+    role = data.get("role")
+    if role not in {"super_admin", "hr_admin"}:
+        abort(400, "Create employee portal accounts through the employee directory.")
+    if db.session.scalar(select(User).where(User.email == email)):
+        abort(409, "A user with this email already exists.")
+    db.session.add(User(name=name, email=email, role=role, password_hash=generate_password_hash(password)))
+    audit("Administrator created", email, after={"role": role})
+    db.session.commit()
+    return jsonify(message="Administrator account created.")
+
+
+@web.post("/api/users/<int:user_id>/access")
+@super_required
+def update_user_access(user_id):
+    user = db.get_or_404(User, user_id)
+    data = payload()
+    if user.id == current_user.id:
+        abort(400, "You cannot change your own access from this form.")
+    role = data.get("role")
+    if role not in {"super_admin", "hr_admin", "employee"}:
+        abort(400, "Select a valid role.")
+    if role == "employee" and not user.employee:
+        abort(400, "This account needs a linked employee record before it can use the employee role.")
+    before = {"role": user.role, "active": user.active}
+    user.role = role
+    user.active = data.get("active") is True
+    audit("User permissions updated", user.email, before=before, after={"role": role, "active": user.active})
+    db.session.commit()
+    return jsonify(message="User access updated.")
+
+
+@web.post("/api/password")
+@login_required
+def change_password():
+    data = payload()
+    if not check_password_hash(current_user.password_hash, data.get("current_password", "")):
+        abort(400, "Your current password is incorrect.")
+    current_user.password_hash = generate_password_hash(text_value(data, "new_password", 12, 200))
+    audit("Password changed", current_user.email)
+    db.session.commit()
+    return jsonify(message="Your password has been updated.")

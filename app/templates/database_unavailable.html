@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block layout %}
+<main class="error-page">
+  <a class="brand" href="{{ retry_url }}"><img src="{{ url_for('static',filename='logo.svg') }}" alt="" width="38" height="38">WorkForce</a>
+  <span class="error-code">503</span>
+  <h1>Database connection unavailable</h1>
+  <p>{{ message }}</p>
+  <a class="button" href="{{ retry_url }}">Try again</a>
+</main>
+{% endblock %}

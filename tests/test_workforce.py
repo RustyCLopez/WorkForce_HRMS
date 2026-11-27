@@ -1,0 +1,371 @@
+import io
+import re
+import unittest
+from datetime import datetime, time, timedelta
+from unittest.mock import patch
+
+from flask.testing import FlaskClient
+
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeoutError
+from werkzeug.security import generate_password_hash
+
+from app import create_app, db
+from app.models import Attendance, AuditLog, Employee, LeaveRequest, Payroll, QRToken, ScanLog, Shift, User
+from tests.fixtures import TEST_PASSWORD, seed_test_records
+from app.services import local_date, to_utc
+
+
+class IsolatedRequestClient(FlaskClient):
+    def open(self, *args, **kwargs):
+        # A distinct app context per HTTP request matches the real server lifecycle.
+        # The test's outer context is used only for database fixture inspection.
+        with self.application.app_context():
+            response = super().open(*args, **kwargs)
+        db.session.expire_all()
+        return response
+
+
+class WorkForceTests(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app({"TESTING": True, "SECRET_KEY": "testing-key-with-at-least-32-characters",
+            "SQLALCHEMY_DATABASE_URI": "sqlite://"})
+        self.context = self.app.app_context()
+        self.context.push()
+        self.app.test_client_class = IsolatedRequestClient
+        seed_test_records()
+        self.client = self.app.test_client()
+        self.login("admin@workforce.com")
+        self.shift = db.session.scalar(select(Shift).where(Shift.name == "Morning"))
+        self.shift.weekdays = "0,1,2,3,4,5,6"
+        self.employee = Employee(number="WF-TEST", name="Test Person", email="test.person@example.com",
+            department="Testing", position="QA Engineer", salary=30000, hired_on=local_date(), shift=self.shift)
+        db.session.add(self.employee)
+        db.session.commit()
+        self.employee_id = self.employee.id
+
+    def tearDown(self):
+        db.session.remove()
+        db.drop_all()
+        db.engine.dispose()
+        self.context.pop()
+
+    def csrf(self):
+        html = self.client.get("/login" if not self.signed_in else "/dashboard", follow_redirects=True).get_data(as_text=True)
+        return re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
+
+    def login(self, email):
+        self.signed_in = False
+        token = self.csrf()
+        result = self.client.post("/login", data={"email": email, "password": TEST_PASSWORD, "csrf_token": token})
+        self.assertEqual(result.status_code, 302, result.get_data(as_text=True)[:300])
+        self.signed_in = True
+
+    def post(self, url, data=None, client=None):
+        client = client or self.client
+        return client.post(url, json=data or {}, headers={"X-CSRFToken": self.csrf()})
+
+    def as_role(self, email):
+        self.post("/logout")
+        self.login(email)
+
+    def payroll_data(self, **kwargs):
+        start = local_date().replace(day=1)
+        data = {"employee_id": self.employee_id, "salary": 30000, "frequency": "monthly",
+                "starts_on": str(start), "ends_on": str(start + timedelta(days=14)), "status": "Draft"}
+        data.update(kwargs)
+        return data
+
+    def test_all_admin_screens_render(self):
+        for page in ["/dashboard", "/employees", "/attendance", "/schedules", "/leave", "/payroll", "/reports", "/scan-history", "/audit", "/settings"]:
+            with self.subTest(page=page):
+                response = self.client.get(page)
+                self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:500])
+        self.assertEqual(self.client.get("/not-a-module").status_code, 404)
+
+    def test_csrf_and_logged_out_api_protection(self):
+        self.assertEqual(self.client.post("/api/employees", json={}).status_code, 400)
+        outsider = self.app.test_client()
+        response = outsider.get("/api/snapshot")
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("error", response.json)
+
+    def test_database_outage_during_login_recovers_without_losing_session(self):
+        visitor = self.app.test_client()
+        page = visitor.get("/login").get_data(as_text=True)
+        csrf = re.search(r'name="csrf-token" content="([^"]+)"', page).group(1)
+        credentials = {"email": "admin@workforce.com", "password": TEST_PASSWORD, "csrf_token": csrf}
+        outage = OperationalError("private query", None, Exception(2003, "connection refused"))
+        with patch.object(db.session, "scalar", side_effect=outage):
+            response = visitor.post("/login", data=credentials)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers["Retry-After"], "15")
+        html = response.get_data(as_text=True)
+        self.assertIn("Database connection unavailable", html)
+        self.assertIn("Start MySQL in XAMPP", html)
+        self.assertNotIn("private query", html)
+        self.assertNotIn("overloaded", html)
+        self.assertEqual(visitor.post("/login", data=credentials).status_code, 302)
+
+    def test_signed_in_database_outage_preserves_assets_and_recovers(self):
+        outage = OperationalError("private query", None, Exception(2003, "connection refused"))
+        with patch.object(db.session, "get", side_effect=outage) as lookup:
+            response = self.client.get("/dashboard")
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("Database connection unavailable", response.get_data(as_text=True))
+            self.assertEqual(lookup.call_count, 1)
+            asset = self.client.get("/static/style.css")
+            self.assertEqual(asset.status_code, 200)
+            asset.close()
+            self.assertEqual(lookup.call_count, 1)
+            response = self.client.get("/api/snapshot")
+            self.assertEqual(response.status_code, 503)
+            self.assertTrue(response.json["retryable"])
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(self.client.get("/dashboard").status_code, 200)
+        self.assertEqual(self.client.get("/api/snapshot").status_code, 200)
+
+    def test_database_pool_timeout_uses_retry_page(self):
+        with patch("app.routes.dashboard_data", side_effect=DatabaseTimeoutError("pool unavailable")):
+            response = self.client.get("/dashboard")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Try again", response.get_data(as_text=True))
+
+    def test_error_pages_do_not_query_an_unavailable_database(self):
+        outage = OperationalError("private query", None, Exception(2003, "connection refused"))
+        with patch.object(db.session, "get", side_effect=outage) as lookup:
+            expired_form = self.client.post("/logout", data={})
+            self.assertEqual(expired_form.status_code, 400)
+            self.assertIn('data-authenticated="false"', expired_form.get_data(as_text=True))
+            missing_page = self.client.get("/missing/page")
+            self.assertEqual(missing_page.status_code, 404)
+            self.assertEqual(missing_page.headers["Cache-Control"], "no-store")
+            self.assertEqual(lookup.call_count, 0)
+
+    def test_startup_database_check_handles_unavailable_database(self):
+        runner = self.app.test_cli_runner()
+        outage = OperationalError("private query", None, Exception(2003, "private driver details"))
+        with patch.object(db.session, "execute", side_effect=outage):
+            result = runner.invoke(args=["check-db"])
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("Start MySQL in XAMPP", result.output)
+        self.assertNotIn("private driver details", result.output)
+        self.assertNotIn("private query", result.output)
+        self.assertEqual(runner.invoke(args=["check-db"]).exit_code, 0)
+
+    def test_role_access_and_personal_data_isolation(self):
+        self.as_role("employee@workforce.com")
+        for page in ["/portal", "/attendance", "/schedules", "/leave", "/payroll"]:
+            self.assertEqual(self.client.get(page).status_code, 200, page)
+        self.assertEqual(self.client.get("/employees").status_code, 403)
+        self.assertEqual(self.client.get(f"/api/employees/{self.employee_id}").status_code, 403)
+        self.assertEqual(self.post("/api/payroll/preview", self.payroll_data()).status_code, 403)
+        self.assertEqual(self.post("/api/scan", {"token": "bad"}).status_code, 403)
+        self.assertEqual(self.client.get("/reports/payroll.csv").status_code, 403)
+        body = self.client.get("/api/snapshot").json
+        self.assertNotIn("counts", body)
+        own = db.session.scalar(select(Employee).where(Employee.email == "employee@workforce.com"))
+        self.assertEqual(self.client.get(f"/api/employees/{own.id}").status_code, 200)
+        self.assertEqual(self.client.get("/id/" + own.public_id).status_code, 200)
+        public_body = self.client.get("/id/" + own.public_id).get_data(as_text=True)
+        self.assertNotIn(own.email, public_body)
+        self.assertNotIn("salary", public_body.lower())
+
+    def test_hr_cannot_change_system_permissions(self):
+        self.as_role("hr@workforce.com")
+        self.assertEqual(self.client.get("/settings").status_code, 403)
+        self.assertEqual(self.client.get("/audit").status_code, 403)
+        self.assertEqual(self.post("/api/users", {}).status_code, 403)
+        self.assertEqual(self.post("/api/settings/rates", {}).status_code, 403)
+
+    def test_employee_validation_create_update_and_deactivate(self):
+        data = {"number": "WF-NEW", "name": " New Employee ", "email": "new.person@example.com",
+            "department": "Engineering", "position": "Developer", "hired_on": str(local_date()),
+            "salary": "32000", "shift_id": str(self.shift.id), "employment_type": "Full-time", "status": "Active", "password": "SafeInitialPassword!"}
+        bad = dict(data, email="broken-email")
+        self.assertEqual(self.post("/api/employees", bad).status_code, 400)
+        response = self.post("/api/employees", data)
+        self.assertEqual(response.status_code, 200, response.json)
+        employee_id = response.json["id"]
+        created = db.session.get(Employee, employee_id)
+        self.assertEqual(created.name, "New Employee")
+        self.assertNotEqual(created.user.password_hash, data["password"])
+        self.assertEqual(self.post("/api/employees", data).status_code, 409)
+        data["name"] = "Updated Employee"
+        self.assertEqual(self.post(f"/api/employees/{employee_id}", data).status_code, 200)
+        self.assertEqual(self.post(f"/api/employees/{employee_id}/deactivate").status_code, 200)
+        self.assertFalse(db.session.get(Employee, employee_id).user.active)
+
+    def test_qr_in_out_replay_cooldown_expiry_and_completed_shift(self):
+        now = datetime(2026, 11, 26, 8, 1)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            issued = self.post(f"/api/qr/{self.employee_id}").json
+            self.assertTrue(issued["image"].startswith("data:image/svg+xml;base64,"))
+            first = self.post("/api/scan", {"token": issued["token"]})
+            self.assertEqual(first.json["outcome"], "Time In", first.json)
+            replay = self.post("/api/scan", {"token": issued["token"]})
+            self.assertEqual(replay.json["outcome"], "Duplicate")
+            refreshed = self.post(f"/api/qr/{self.employee_id}").json
+            cooldown = self.post("/api/scan", {"token": refreshed["token"]})
+            self.assertEqual(cooldown.json["outcome"], "Cooldown")
+        later = now + timedelta(seconds=65)
+        with patch("app.services.local_now", return_value=later), patch("app.services.utcnow", return_value=to_utc(later)):
+            second = self.post("/api/scan", {"token": refreshed["token"]})
+            self.assertEqual(second.json["outcome"], "Time Out", second.json)
+            third_qr = self.post(f"/api/qr/{self.employee_id}").json
+            third = self.post("/api/scan", {"token": third_qr["token"]})
+            self.assertEqual(third.json["outcome"], "Duplicate")
+            qr_record = db.session.scalar(select(QRToken).where(QRToken.employee_id == self.employee_id, QRToken.revoked.is_(False)))
+            qr_record.expires_at = to_utc(later) - timedelta(seconds=1)
+            db.session.commit()
+            self.assertEqual(self.post("/api/scan", {"token": third_qr["token"]}).json["outcome"], "Expired")
+        self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 1)
+        self.assertEqual(db.session.query(ScanLog).filter_by(employee_id=self.employee_id).count(), 6)
+
+    def test_employee_profile_links_existing_login_without_resetting_password(self):
+        account = User(name="Employee", email="new.login@example.com", role="employee",
+            password_hash=generate_password_hash("ExistingAccountPassword!"), active=True)
+        db.session.add(account)
+        db.session.commit()
+        account_id, original_hash = account.id, account.password_hash
+        data = {"number": "WF-LINKED", "name": "Linked Employee", "email": account.email,
+            "department": "Engineering", "position": "Developer", "hired_on": str(local_date()),
+            "salary": "32000", "shift_id": self.shift.id, "employment_type": "Full-time", "status": "Active", "password": ""}
+        response = self.post("/api/employees", data)
+        self.assertEqual(response.status_code, 200, response.json)
+        employee = db.session.get(Employee, response.json["id"])
+        self.assertEqual(employee.user_id, account_id)
+        self.assertEqual(employee.user.password_hash, original_hash)
+        self.assertEqual(employee.user.name, "Linked Employee")
+        self.assertEqual(employee.user.role, "employee")
+        self.assertEqual(db.session.query(User).filter_by(email=data["email"]).count(), 1)
+
+    def test_employee_profile_cannot_claim_administrator_login(self):
+        data = {"number": "WF-CLAIM", "name": "Employee", "email": "hr@workforce.com",
+            "department": "Engineering", "position": "Developer", "hired_on": str(local_date()),
+            "salary": "32000", "shift_id": self.shift.id, "employment_type": "Full-time", "status": "Active", "password": ""}
+        self.assertEqual(self.post("/api/employees", data).status_code, 409)
+        self.assertEqual(db.session.query(Employee).filter_by(number="WF-CLAIM").count(), 0)
+
+    def test_invalid_and_regenerated_qr_rejected_and_logged(self):
+        self.assertEqual(self.post("/api/scan", {"token": "invalid-data"}).status_code, 422)
+        old = self.post(f"/api/qr/{self.employee_id}").json
+        self.post(f"/api/qr/{self.employee_id}")
+        self.assertEqual(self.post("/api/scan", {"token": old["token"]}).json["outcome"], "Invalid")
+
+    def test_overnight_shift_uses_original_shift_date(self):
+        night = db.session.scalar(select(Shift).where(Shift.name == "Night"))
+        night.weekdays = "0,1,2,3,4,5,6"
+        self.employee.shift = night
+        db.session.commit()
+        now = datetime(2026, 11, 25, 22, 1)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            self.assertEqual(self.post("/api/scan", {"token": token}).json["outcome"], "Time In")
+        later = datetime(2026, 11, 26, 7)
+        with patch("app.services.local_now", return_value=later), patch("app.services.utcnow", return_value=to_utc(later)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            self.assertEqual(self.post("/api/scan", {"token": token}).json["outcome"], "Time Out")
+        record = db.session.scalar(select(Attendance).where(Attendance.employee_id == self.employee_id))
+        self.assertEqual(str(record.shift_date), "2026-11-25")
+        self.assertGreater(record.worked_minutes, 400)
+
+    def test_payroll_reference_and_non_finite_input(self):
+        response = self.post("/api/payroll/preview", self.payroll_data())
+        self.assertEqual(response.status_code, 200, response.json)
+        result = response.json
+        self.assertEqual(result["sss"], 1500)
+        self.assertEqual(result["philhealth"], 750)
+        self.assertEqual(result["pagibig"], 200)
+        self.assertEqual(result["taxable"], 27550)
+        self.assertEqual(result["tax"], 1007.55)
+        self.assertEqual(result["net"], 26542.45)
+        for salary in ["NaN", "Infinity", -1]:
+            self.assertEqual(self.post("/api/payroll/preview", self.payroll_data(salary=salary)).status_code, 400)
+        self.assertEqual(self.post("/api/payroll/preview", self.payroll_data(overtime_hours=10)).status_code, 400)
+
+    def test_payroll_finalization_reopen_pdf_and_overlap(self):
+        response = self.post("/api/payroll", self.payroll_data(status="Finalized"))
+        self.assertEqual(response.status_code, 200, response.json)
+        payroll_id = response.json["id"]
+        pdf = self.client.get(f"/payslips/{payroll_id}.pdf")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.data.startswith(b"%PDF"))
+        self.assertEqual(self.post("/api/payroll", self.payroll_data()).status_code, 409)
+        self.assertEqual(self.post(f"/api/payroll/{payroll_id}/reopen", {"reason": "Verified attendance needs correction."}).status_code, 200)
+        self.assertEqual(self.post("/api/payroll", self.payroll_data()).status_code, 200)
+        self.assertEqual(db.session.get(Payroll, payroll_id).status, "Draft")
+        self.as_role("employee@workforce.com")
+        self.assertEqual(self.client.get(f"/payslips/{payroll_id}.pdf").status_code, 403)
+
+    def test_leave_request_overlap_balance_and_decision(self):
+        self.as_role("employee@workforce.com")
+        own = db.session.scalar(select(Employee).where(Employee.email == "employee@workforce.com"))
+        start = local_date() + timedelta(days=12)
+        while start.weekday() >= 5:
+            start += timedelta(days=1)
+        data = {"employee_id": own.id, "kind": "Vacation", "starts_on": str(start), "ends_on": str(start), "reason": "A family event planned in advance."}
+        response = self.post("/api/leave", data)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(self.post("/api/leave", data).status_code, 409)
+        leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == own.id).order_by(LeaveRequest.id.desc()))
+        self.as_role("hr@workforce.com")
+        self.assertEqual(self.post(f"/api/leave/{leave.id}/decision", {"decision": "Approved"}).status_code, 200)
+        self.assertEqual(self.post(f"/api/leave/{leave.id}/decision", {"decision": "Rejected"}).status_code, 409)
+
+    def test_report_exports_and_photo_validation(self):
+        for kind in ["employees", "attendance", "leave", "payroll"]:
+            for format in ["csv", "pdf"]:
+                response = self.client.get(f"/reports/{kind}.{format}")
+                self.assertEqual(response.status_code, 200)
+                self.assertGreater(len(response.data), 20)
+        token = self.csrf()
+        response = self.client.post(f"/api/employees/{self.employee_id}/photo",
+            data={"photo": (io.BytesIO(b"not an image"), "test.jpg")}, headers={"X-CSRFToken": token})
+        self.assertEqual(response.status_code, 400)
+
+    def test_live_attendance_and_schedule_overlap(self):
+        response = self.client.get("/api/attendance/live")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("html", response.json)
+        self.assertIn("Test Person", response.json["html"])
+        start = local_date() + timedelta(days=20)
+        data = {"employee_id": self.employee_id, "shift_id": self.shift.id,
+                "starts_on": str(start), "ends_on": str(start + timedelta(days=6))}
+        self.assertEqual(self.post("/api/schedules", data).status_code, 200)
+        self.assertEqual(self.post("/api/schedules", data).status_code, 409)
+
+    def test_hr_cannot_edit_employee_linked_to_super_admin(self):
+        self.employee.user = db.session.scalar(select(User).where(User.email == "admin@workforce.com"))
+        db.session.commit()
+        self.as_role("hr@workforce.com")
+        data = {"number": "WF-TEST", "name": "Test Person", "email": "test.person@example.com",
+            "department": "Testing", "position": "QA Engineer", "hired_on": str(local_date()),
+            "salary": "30000", "shift_id": self.shift.id, "employment_type": "Full-time", "status": "Active"}
+        self.assertEqual(self.post(f"/api/employees/{self.employee_id}", data).status_code, 403)
+        self.assertEqual(self.post(f"/api/employees/{self.employee_id}/deactivate").status_code, 403)
+
+    def test_rates_validation_and_notification_ownership(self):
+        self.assertEqual(self.post("/api/settings/rates", {"rates": {}, "reason": "Testing invalid tables."}).status_code, 400)
+        response = self.client.get("/api/snapshot")
+        self.assertIn("departments", response.json)
+        self.assertEqual(self.post("/api/notifications/read").status_code, 200)
+        self.assertEqual(self.client.get("/api/snapshot").json["unread"], 0)
+
+    def test_attendance_override_requires_reason_and_preserves_audit(self):
+        day = local_date() - timedelta(days=1)
+        data = {"employee_id": self.employee_id, "date": str(day), "category": "Client visit",
+            "time_in": str(day) + "T08:00", "time_out": str(day) + "T17:00", "reason": "Verified client visit with the team lead."}
+        self.assertEqual(self.post("/api/attendance/override", dict(data, reason="short")).status_code, 400)
+        response = self.post("/api/attendance/override", data)
+        self.assertEqual(response.status_code, 200, response.json)
+        data["time_out"] = str(day) + "T17:30"
+        self.assertEqual(self.post("/api/attendance/override", data).status_code, 200)
+        logs = db.session.scalars(select(AuditLog).where(AuditLog.action == "Attendance override").order_by(AuditLog.id)).all()
+        self.assertEqual(len(logs), 2)
+        self.assertIsNotNone(logs[-1].before)
+        self.assertEqual(logs[-1].after["category"], "Client visit")
+
+
+if __name__ == "__main__":
+    unittest.main()
