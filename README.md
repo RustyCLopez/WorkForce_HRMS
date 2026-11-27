@@ -22,7 +22,7 @@ The launcher checks MySQL connectivity, applies the included Alembic migrations,
 
 ## Run with XAMPP MySQL
 
-Setup is already complete on this computer: the private `.env` uses **127.0.0.1:3307**, database **workforce_hrms**. The 13 schema tables, initial Super Admin, and Morning/Afternoon/Night shifts have been created. Start MySQL in XAMPP, then use either launcher. The initial Super Admin is `admin@workforce.com`; use the password provided during setup. Keep this configured `.env`; the steps below are for a fresh setup on another computer.
+Setup is already complete on this computer: the private `.env` uses **127.0.0.1:3307**, database **workforce_hrms**. The 16 schema tables (15 application tables plus the migration revision), initial Super Admin, and Morning/Afternoon/Night shifts have been created. Start MySQL in XAMPP, then use either launcher. The initial Super Admin is `admin@workforce.com`; use the password provided during setup. Keep this configured `.env`; the steps below are for a fresh setup on another computer.
 
 1. Start MySQL in XAMPP. Apache is needed only if you want to open phpMyAdmin; Flask serves the HRMS.
 2. Create an empty `workforce_hrms` database in phpMyAdmin, or import `database/create_database.sql`.
@@ -92,17 +92,17 @@ After updating this checkout, restart the server and use **Ctrl+F5** on the comp
 
 ## Your profile photo
 
-Super Admin, HR Admin, and Employee can open **My Profile** from the sidebar or click their account avatar/name at the top. Choose **Update photo**, select a JPG, PNG, or WebP up to 4 MB, review its preview, and save. The server validates the actual image, applies its EXIF orientation, crops it to 240 ? 240, and stores a normalized JPEG rather than the original file or metadata.
+Super Admin, HR Admin, and Employee can open **My Profile** from the sidebar or click their account avatar/name at the top. Choose **Update photo**, select a JPG, PNG, or WebP up to 4 MB, review its preview, and save. The server validates the actual image, applies its EXIF orientation, crops it to 240 x 240, and stores a normalized JPEG rather than the original file or metadata.
 
 The photo appears in the account header and profile. If the account has a linked employee, it also appears in the employee directory, attendance/leave/payroll displays, employee workspace, and digital ID. Super Admin's user-access table shows account photos. Existing open screens update through the live connection. Removing your photo restores initials. The self-service endpoint always changes the signed-in account, regardless of any submitted user ID; HR cannot use the directory photo action to modify an administrator-linked profile.
 
 ## Payroll rules and limits
 
-- Default schedules: SSS employee share effective January 2025 with PHP 500 salary-credit steps, PhilHealth employee share from the published 2025 schedule, Pag-IBIG Circular 460, and BIR withholding tables effective 2023 onwards. Super Admin can update the active configuration and must record the applicable period and reason. Saved payrolls retain rate version and calculation snapshots.
+- Default schedules: SSS employee share effective January 2025 with PHP 500 salary-credit steps, PhilHealth employee share from the published 2025 schedule, Pag-IBIG Circular 460, and BIR withholding tables effective 2023 onwards. Super Admin saves immutable configurations with an effective date, official basis, and company policy. A cutoff crossing a configuration change must be split. Existing figures are retained; this change does not update the statutory schedules. Saved payrolls retain the full rates, policy, employee identity, and DTR used for their calculations.
 - Tax uses the **published periodic bracket thresholds**, with decimal half-up rounding to centavos. At PHP 30,000 basic monthly salary and no adjustments, employee SSS is 1,500, PhilHealth 750, Pag-IBIG 200, taxable compensation 27,550, withholding tax **1,007.55**, and net **26,542.45**. This is the rounding alternative explicitly described in the supplied feature reference.
 - Semi-monthly contributions are split equally and use the published semi-monthly withholding table. Contribution reconciliation across unequal or irregular cutoffs is not automated.
-- Ordinary approved overtime uses monthly salary / 22 working days / 8 hours × 125%. HR chooses approved hours, capped to completed attendance overtime for the period. Potential overtime does not become approved overtime automatically.
-- Optional attendance deductions currently apply recorded lateness and undertime from completed shifts. Absence, unpaid leave salary deductions, holidays, rest-day premiums, night differentials, thirteenth-month pay, and annual tax reconciliation require HR-entered adjustments or additional company policy logic. A configurable holiday calendar and leave accrual policy are not included.
+- Ordinary overtime defaults to monthly salary / 22 working days / 8 hours x 125%; those policy inputs are configurable by effective date. An approved overtime request supplies the payroll limit. The simulator can include every approved minute automatically, or HR can select fewer hours. Potential overtime does not become approved overtime automatically.
+- Optional recorded lateness and undertime deductions remain available. Scheduled absences and approved unpaid leave deductions now follow the effective company policy; both default to off to preserve existing calculations. HR reviews these counts and explicitly confirms the DTR before finalizing. Holidays, rest-day premiums, night differentials, thirteenth-month pay, and annual tax reconciliation still require HR-entered adjustments or additional company policy logic. A configurable holiday calendar and leave accrual policy are not included.
 - HR must verify that non-taxable earnings qualify. The app tracks a simplified PHP 90,000 annual benefits exemption against finalized payrolls. It does not classify every statutory exemption or de minimis benefit automatically.
 - Paid leave uses the employee's stored annual allowance, counting scheduled workdays. Pending requests reserve balance. Configure these starting policies to match the employer's applicable leave rules.
 - Account and employee photos are normalized and stored in the database for this local build. Persistent external object storage and deployment validation remain future work.
@@ -115,6 +115,39 @@ Official references:
 - [DBM Circular 2024-2 referencing the increased Pag-IBIG maximum fund salary](https://www.dbm.gov.ph/wp-content/uploads/Issuances/2024/Circular-Letter/CIRCULAR-LETTER-NO-2024-2-DATED-FEBRUARY-01-2024.pdf)
 - [BIR revised withholding tax table effective 2023 onwards](https://bir-cdn.bir.gov.ph/local/pdf/Annex%20E%20RR%2011-2018.pdf)
 
+## DTR and approval workflows
+
+**Daily Time Records / My DTR** shows every day in the selected range for an accessible employee, including rest days, days before hire, approved leave, absences, missing Time Out, and recorded minutes. Choose an employee and cutoff, then download PDF or CSV. Overnight work stays on its original shift date. All times are Philippine local time.
+
+**Work Requests / My Work Requests** supports overtime and attendance corrections. Employees can submit only for their own profile; HR can assist any accessible employee. Overtime requests specify a completed shift date, minutes, and reason. Another HR administrator approves or rejects with a written reason, and approved minutes cannot exceed the request or recorded overtime. A correction includes proposed times and a reason category. HR approval uses the same audited attendance override and detects intervening attendance changes. Attendance edits return previously approved overtime to Pending for a fresh review. Pending requests can be cancelled with a reason. Each shift has one overtime request and its retained decision history.
+
+The payroll simulator displays absence/unpaid-leave counts, applicable deduction policy, and approved OT. Missing Time Out, missing schedules, unfinished shifts, pending leave/corrections/OT, and unreviewed potential OT block finalization. Drafts can still be saved for review. Finalization also requires the review checkbox; the server rechecks all records inside the employee transaction lock. Use all approved OT to calculate from exact approved minutes without losing fractional-hour precision. Saved payrolls retain a complete configuration and DTR snapshot, and existing finalized payroll locks remain in force.
+
+**Shift Scheduling** includes paginated assignment history. HR can edit or cancel future dated assignments with a mandatory reason. Started schedules, recorded attendance, finalized payroll, overlapping active assignments, and leave working-day counts are protected. Cancellation retains the assignment and audit history; the employee's default schedule applies again.
+
+**Leave Management / My Leave** includes a yearly ledger: allowance, approved days, reserved pending days, available days, and approved unpaid days. Paid leave types continue to share one annual allowance. Rejection requires a written reason. Pending or approved future leave can be cancelled with a reason, releasing its days. The employee overview uses the same available balance. Annual accrual, separate type-specific entitlements, half-day leave, and holiday exclusion are not automated.
+
+**QR Scan History** and **Audit Trail** search the full history on the server, support Philippine-date ranges, and paginate 25 rows at a time. Scan history also supports an exact outcome filter. Search is applied before pagination. Work requests and schedule assignments also have pagination.
+
+## Local backup and recovery
+
+Run this in the project terminal while MySQL is available:
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app backup-db
+```
+
+The compressed logical backup is stored in ignored `instance/backups/`. It includes employee information and account password hashes; keep the file private. It excludes `.env` and connection secrets. Existing destinations are never overwritten. The backup records its schema, migration revision, record counts, and SHA256 checksum.
+
+To recover, create a separate empty MySQL database, configure that target in `.env`, and migrate it to the backup's schema revision. Stop any running WorkForce server before switching databases. Then run:
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app db upgrade
+.\.venv\Scripts\python.exe -m flask --app app restore-db "C:\path\to\WorkForce-backup.json.gz" --confirm-database YOUR_EMPTY_DATABASE_NAME
+```
+
+For an older backup, use `db upgrade BACKUP_REVISION` to create its matching schema, restore, then run `db upgrade` to reach the latest version. Restore checks the exact configured target name, checksum, complete table schema, and migration revision before inserting. It refuses nonempty databases and rolls back failed inserts. This is an empty-database recovery workflow; it does not merge backups into existing records. The expanded restore limit is 256 MB. SQLite round-trip tests and a restore of this computer's backup into a disposable XAMPP MySQL database passed; the original database was preserved and the disposable target was removed.
+
 ## Checks
 
 ```powershell
@@ -124,7 +157,7 @@ node --check app/static/app.js
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-The integration tests exercise the real Flask request lifecycle with CSRF protection enabled. Each test uses a separate in-memory database. They cover protected screens, role restrictions, employee validation, QR replay/expiry/cooldown, overnight shifts, leave overlap, decimal payroll computations, finalized payroll locks, payslip downloads, reports, and attendance audit history. Basic live MySQL connection, schema, login, page rendering, and transactional CRUD have also passed. Additional tests cover all-role photo ownership/validation, image synchronization, live module permissions, commit/rollback invalidations, stream reauthorization, and photo migration data preservation. Node DOM tests verify form/caret/QR preservation, newly added controls, photo previews, and reconnect behavior. An optional real HTTP test uses two isolated browser sessions to verify pushed updates. Concurrent MySQL load, physical scanner/phone, visual desktop/mobile, and team acceptance checks are still needed on your devices. All page routes were checked through Flask's HTTP test client.
+The integration tests exercise the real Flask request lifecycle with CSRF protection enabled. Each test uses a separate in-memory database. They cover protected screens, role restrictions, employee validation, QR replay/expiry/cooldown, overnight shifts, leave overlap, decimal payroll computations, finalized payroll locks, payslip downloads, reports, and attendance audit history. Basic live MySQL connection, schema, login, page rendering, and transactional CRUD have also passed. Additional tests cover all-role photo ownership/validation, image synchronization, live module permissions, commit/rollback invalidations, stream reauthorization, and photo migration data preservation. Node DOM tests verify form/caret/QR preservation, newly added controls, photo previews, and reconnect behavior. An optional real HTTP test uses two isolated browser sessions to verify pushed updates. The new DTR and request screens were visually checked on desktop and at a 400-pixel phone width. A disposable XAMPP database verified OT approval, correction/reapproval, payroll finalization, schedule and leave changes, plus a queued payroll transaction seeing a preceding attendance commit. Larger concurrent MySQL load, physical scanner/phone, and team acceptance checks remain for your devices. All page routes were checked through Flask's HTTP test client.
 
 Optional UI tests (Node 26 on this development computer; Node is unnecessary to run the HRMS):
 

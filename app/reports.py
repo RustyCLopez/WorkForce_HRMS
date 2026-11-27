@@ -31,9 +31,11 @@ def payslip_pdf(payroll):
     styles = getSampleStyleSheet()
     styles["Title"].textColor = INK
     employee, figures = payroll.employee, payroll.figures
+    identity = figures.get("employee_snapshot", {"name": employee.name, "number": employee.number,
+        "position": employee.position, "department": employee.department})
     blocks = [Paragraph("WorkForce", styles["Title"]), Paragraph("EMPLOYEE PAYSLIP", styles["Heading2"]), Spacer(1, 5 * mm),
-        Paragraph(escape(employee.name), styles["Heading2"]),
-        Paragraph(escape(f"{employee.number} | {employee.position} | {employee.department}"), styles["Normal"]),
+        Paragraph(escape(identity["name"]), styles["Heading2"]),
+        Paragraph(escape(f"{identity['number']} | {identity['position']} | {identity['department']}"), styles["Normal"]),
         Spacer(1, 3 * mm), Paragraph(f"Period: {payroll.starts_on} to {payroll.ends_on} | {payroll.frequency} | {payroll.status}", styles["Normal"]), Spacer(1, 8 * mm)]
     entries = [("EARNINGS", "PHP"), ("Basic pay", figures["base_pay"]), ("Other taxable earnings", figures["earnings"]),
         ("Eligible non-taxable earnings", figures["non_taxable"]), ("Approved ordinary overtime", figures["overtime"]),
@@ -50,6 +52,11 @@ def payslip_pdf(payroll):
         ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"), ("LINEBELOW", (0, 5), (-1, 5), 0.5, colors.HexColor("#e5e7eb"))]))
     blocks += [table, Spacer(1, 6 * mm), Paragraph(escape("Rate table: " + figures["rate_version"]), styles["Normal"]),
         Paragraph("Taxable compensation: PHP " + f"{figures['taxable']:,.2f}", styles["Normal"])]
+    if figures.get("configuration"):
+        configuration = figures["configuration"]
+        policy = configuration["policy"]
+        blocks.append(Paragraph(escape(f"Policy basis: {policy['workdays_per_month']} days / {policy['hours_per_day']} hours. Configuration effective: {configuration['effective_from'] or 'preserved baseline'}."), styles["Normal"]))
+        blocks.append(Paragraph(escape(f"Included in attendance adjustments: absence PHP {figures.get('absence_deduction', 0):,.2f}; unpaid leave PHP {figures.get('unpaid_leave_deduction', 0):,.2f}."), styles["Normal"]))
     return pdf_document("WorkForce Payslip", blocks)
 
 

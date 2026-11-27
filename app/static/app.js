@@ -302,15 +302,44 @@ async function previewPayroll() {
       const row = make("div", "pay-line" + (["gross", "total_deductions"].includes(key) ? " total" : ""));
       row.append(make("span", "", label), make("strong", "", peso(figures[key]))); lines.append(row);
     }
-    $("#save-payroll").disabled = false;
+    const review = $("#pay-review");
+    if (review && figures.attendance_summary) {
+      review.replaceChildren(make("h3", "", "Attendance review"));
+      const totals = figures.attendance_summary;
+      review.append(make("p", "", `${totals.absent} absent day(s) · ${totals.unpaid} unpaid leave day(s) · ${figures.approved_overtime_available.toFixed(2)} approved OT hours`));
+      const policy = figures.configuration.policy;
+      review.append(make("p", "form-hint", `Policy: ${policy.workdays_per_month} days / ${policy.hours_per_day} hours. Absence deduction: ${policy.deduct_absences ? "Yes" : "No"}. Unpaid leave deduction: ${policy.deduct_unpaid_leave ? "Yes" : "No"}. Effective rates: ${figures.configuration.effective_from || "preserved configuration"}.`));
+      const useOT = make("button", "text-button", "Use all approved OT hours");
+      useOT.type = "button";
+      useOT.addEventListener("click", () => {
+        if (payrollForm.elements.use_all_approved_ot) payrollForm.elements.use_all_approved_ot.checked = true;
+        $("#pay-overtime").readOnly = true;
+        $("#pay-overtime").value = figures.approved_overtime_available.toFixed(4);
+        schedulePayrollPreview();
+      });
+      review.append(useOT);
+      if (payrollForm.elements.use_all_approved_ot?.checked) {
+        $("#pay-overtime").readOnly = true;
+        $("#pay-overtime").value = figures.approved_overtime_available.toFixed(4);
+      }
+      for (const issue of figures.review_issues) review.append(make("p", "field-error", issue));
+      if (!figures.review_issues.length) review.append(make("p", "success-text", "Attendance review has no unresolved items."));
+      const finalize = payrollForm.elements.status?.value === "Finalized";
+      $("#save-payroll").disabled = finalize && (figures.review_issues.length > 0 || !payrollForm.elements.review_confirmed?.checked);
+    } else $("#save-payroll").disabled = false;
   } catch (error) {
     if (requestId !== previewRequest) return;
     $("#pay-net").textContent = "—";
+    $("#pay-review")?.replaceChildren();
     $("#pay-error").textContent = error.message;
   }
 }
 payrollForm?.addEventListener("input", schedulePayrollPreview);
 payrollForm?.addEventListener("change", schedulePayrollPreview);
+payrollForm?.elements.use_all_approved_ot?.addEventListener("change", event => {
+  $("#pay-overtime").readOnly = event.target.checked;
+  if (!event.target.checked) $("#pay-overtime").value = (Math.floor(Number($("#pay-overtime").value) * 100) / 100).toFixed(2);
+});
 $("#pay-employee")?.addEventListener("change", event => {
   $("#pay-salary").value = event.target.selectedOptions[0].dataset.salary;
   schedulePayrollPreview();
@@ -354,7 +383,9 @@ on("submit", "#rates-form", async (event, form) => {
   try {
     const rates = JSON.parse($("#rates-json").value);
     if (!await confirmAction("Apply this contribution table to future payroll calculations? Saved payslip snapshots will be retained.", "Update payroll rates")) return;
-    const result = await api("/api/settings/rates", { rates, reason: $("#rates-reason").value }); form.removeAttribute("data-live-dirty"); toast(result.message); await refreshSnapshot();
+    const values = formData(form);
+    const policy = Object.fromEntries(["workdays_per_month", "hours_per_day", "ordinary_ot_multiplier", "deduct_absences", "deduct_unpaid_leave"].map(key => [key, values[key]]));
+    const result = await api("/api/settings/rates", { rates, policy, effective_from: values.effective_from, reason: $("#rates-reason").value }); form.removeAttribute("data-live-dirty"); toast(result.message); await refreshSnapshot();
   } catch (error) {
     const message = error instanceof SyntaxError ? "Check the JSON syntax before saving." : error.message;
     formFeedback(form, message); toast(message, true);
@@ -409,4 +440,29 @@ $("#profile-photo-file")?.addEventListener("change", event => {
     $("#profile-preview-hint").hidden = true;
   });
   reader.readAsDataURL(file);
+});
+
+on("click", "[data-workflow-url]", (event, button) => {
+  const form = $("#workflow-decision-form");
+  form.reset();
+  form.action = button.dataset.workflowUrl;
+  $(".form-feedback", form)?.remove();
+  $("#workflow-decision-title").textContent = button.dataset.workflowTitle || "Review request";
+  $("#workflow-decision").value = button.dataset.decision || "";
+  const minutes = $("#workflow-minutes");
+  minutes.required = Boolean(button.dataset.minutes);
+  minutes.disabled = !minutes.required;
+  $("#workflow-minutes-field").hidden = !minutes.required;
+  if (minutes.required) { minutes.max = button.dataset.minutes; minutes.value = button.dataset.minutes; }
+  openDialog("workflow-decision-dialog");
+});
+
+on("click", "[data-schedule-edit]", (event, button) => {
+  const assignment = JSON.parse(button.dataset.scheduleEdit);
+  const form = $("#schedule-edit-form");
+  form.reset();
+  form.action = `/api/schedules/${assignment.id}/edit`;
+  for (const key of ["shift_id", "starts_on", "ends_on"]) form.elements[key].value = assignment[key];
+  $(".form-feedback", form)?.remove();
+  openDialog("schedule-edit-dialog");
 });

@@ -510,3 +510,20 @@ dialog::backdrop { background: #14223970; backdrop-filter: blur(4px); }
   .top-user > div { display: none; }
   .topbar-actions { gap: 8px; }
 }
+.workflow-filters { align-items: end; flex-wrap: wrap; gap: 14px; }
+.workflow-filters .field { min-width: 145px; flex: 1; margin: 0; }
+.workflow-filters .field:first-child { flex: 2; }
+.workflow-kpis { margin-top: 20px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.workflow-kpis strong small { font-size: .9rem; font-weight: 500; }
+.pagination-bar { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 18px 24px; border-top: 1px solid var(--border, #e5e7eb); font-size: .9rem; color: #576174; }
+.pagination-bar > div { display: flex; gap: 8px; }
+.workflow-note { padding: 24px; line-height: 1.7; }
+.workflow-note h2 { margin-top: 0; }
+.workflow-note pre { max-width: 100%; overflow-x: auto; padding: 14px; background: #f3f5f8; font-size: .9rem; }
+.pay-review { margin: 20px 0; border-top: 1px solid #dce1e8; padding-top: 16px; text-align: left; }
+.pay-review:empty { display: none; }
+.pay-review p { font-size: .9rem; line-height: 1.55; }
+.dtr-table { min-width: 1100px; }
+#workflow-minutes-field[hidden] { display: none; }
+@media(max-width: 900px) { .workflow-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media(max-width: 600px) { .workflow-filters { display: grid; grid-template-columns: 1fr; } .workflow-kpis { grid-template-columns: 1fr; } .pagination-bar { flex-wrap: wrap; padding: 16px; } }

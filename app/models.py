@@ -70,6 +70,8 @@ class ShiftAssignment(db.Model):
     shift_id = db.Column(db.Integer, db.ForeignKey("shift.id"), nullable=False)
     starts_on = db.Column(db.Date, nullable=False)
     ends_on = db.Column(db.Date, nullable=False)
+    cancelled_at = db.Column(db.DateTime)
+    change_reason = db.Column(db.Text)
     employee = db.relationship("Employee")
     shift = db.relationship("Shift")
 
@@ -122,6 +124,9 @@ class LeaveRequest(db.Model):
     reason = db.Column(db.Text, nullable=False)
     status = db.Column(db.String(24), nullable=False, default="Pending")
     reviewed_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    review_reason = db.Column(db.Text)
+    reviewed_at = db.Column(db.DateTime)
+    cancelled_at = db.Column(db.DateTime)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     employee = db.relationship("Employee")
 
@@ -164,3 +169,46 @@ class AuditLog(db.Model):
 class Setting(db.Model):
     key = db.Column(db.String(80), primary_key=True)
     value = db.Column(db.JSON, nullable=False)
+
+
+class OvertimeRequest(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employee.id"), nullable=False, index=True)
+    attendance_id = db.Column(db.Integer, db.ForeignKey("attendance.id"), nullable=False, unique=True)
+    requested_minutes = db.Column(db.Integer, nullable=False)
+    approved_minutes = db.Column(db.Integer, nullable=False, default=0)
+    reason = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(24), nullable=False, default="Pending")
+    review_reason = db.Column(db.Text)
+    reviewed_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    reviewed_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    employee = db.relationship("Employee")
+    attendance = db.relationship("Attendance")
+
+
+class CorrectionRequest(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employee.id"), nullable=False, index=True)
+    shift_date = db.Column(db.Date, nullable=False)
+    category = db.Column(db.String(40), nullable=False)
+    time_in = db.Column(db.DateTime, nullable=False)
+    time_out = db.Column(db.DateTime)
+    reason = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(24), nullable=False, default="Pending")
+    review_reason = db.Column(db.Text)
+    reviewed_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    reviewed_at = db.Column(db.DateTime)
+    original = db.Column(db.JSON)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    employee = db.relationship("Employee")
+
+
+class PayrollRateVersion(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    effective_from = db.Column(db.Date, nullable=False, unique=True)
+    rates = db.Column(db.JSON, nullable=False)
+    policy = db.Column(db.JSON, nullable=False)
+    reason = db.Column(db.Text, nullable=False)
+    created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)

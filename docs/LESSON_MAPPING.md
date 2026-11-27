@@ -46,3 +46,9 @@ The lecture decks are used as teaching references for the HRMS requested by the 
 The lesson demonstrates `flask_mysqldb` cursors. This application uses SQLAlchemy with PyMySQL, as explicitly selected in the feature reference. Both connect Flask to MySQL and perform parameterized operations, fetches, and commits. No second, conflicting database layer is introduced. The README shows the XAMPP configuration and migration commands.
 
 The classroom's sample secrets and plaintext password storage are examples of concepts. The HRMS uses environment configuration, password hashing, server-side role checks, and POST requests with CSRF protection for changes.
+
+## Extended HR workflows
+
+The DTR and approval modules reuse Lesson 7 routes, Jinja inheritance, includes and role-aware loops. Lesson 8 GET filters drive server-side history search and pagination. CSRF-protected POST routes validate request ownership, written reasons and state transitions, then commit approved overtime, corrections, leave decisions and future schedule changes with audit records and notifications. Employee transaction locks coordinate these changes with payroll finalization. The same views participate in existing commit-driven live updates.
+
+Payroll configurations have effective dates and immutable calculation snapshots. Backup and empty-database restore use local Flask CLI commands, SQLAlchemy transactions, schema validation and checksums. They remain local administrative operations rather than browser uploads.

@@ -30,7 +30,7 @@
     </section>
     <div class="portal-stats">
       <article class="card"><span class="kpi-icon orange">{{ icon('calendar') }}</span><h3>Today's shift</h3><strong>{{ personal_shift.name if personal_shift else 'Not assigned' }}</strong><p>{% if personal_shift %}{{ personal_shift.start.strftime('%I:%M %p') }} &ndash; {{ personal_shift.end.strftime('%I:%M %p') }}{% else %}Ask HR to assign your schedule.{% endif %}</p></article>
-      <article class="card"><span class="kpi-icon purple">{{ icon('leaf') }}</span><h3>Annual leave balance</h3><strong>{{ leave_balance }} <small>days</small></strong><p>Approved paid leave deducted</p></article>
+      <article class="card"><span class="kpi-icon purple">{{ icon('leaf') }}</span><h3>Annual leave balance</h3><strong>{{ leave_balance }} <small>days</small></strong><p>Available after approved leave and {{ leave_reserved }} reserved day(s)</p></article>
     </div>
     <section class="card personal-payslips"><div class="card-heading"><h2>Recent payslips</h2>{{ icon('wallet',20) }}</div>
       {% for p in personal_payrolls %}<div class="payslip-row"><div><strong>{{ p.ends_on.strftime('%B %Y') }}</strong><small>{{ p.starts_on.strftime('%d %b') }} &ndash; {{ p.ends_on.strftime('%d %b') }}</small></div><strong>{{ p.figures.net|money }}</strong><a class="icon-button" href="{{ url_for('web.payslip',payroll_id=p.id) }}" aria-label="Download payslip for {{ p.ends_on.strftime('%B %Y') }}">{{ icon('download',19) }}</a></div>

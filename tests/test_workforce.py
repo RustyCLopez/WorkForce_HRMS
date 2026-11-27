@@ -741,7 +741,9 @@ class WorkForceTests(unittest.TestCase):
         self.assertEqual(self.post("/api/payroll/preview", self.payroll_data(overtime_hours=10)).status_code, 400)
 
     def test_payroll_finalization_reopen_pdf_and_overlap(self):
-        response = self.post("/api/payroll", self.payroll_data(status="Finalized"))
+        self.employee.hired_on = local_date().replace(day=1)
+        db.session.commit()
+        response = self.post("/api/payroll", self.payroll_data(status="Finalized", review_confirmed=True))
         self.assertEqual(response.status_code, 200, response.json)
         payroll_id = response.json["id"]
         pdf = self.client.get(f"/payslips/{payroll_id}.pdf")
@@ -766,7 +768,7 @@ class WorkForceTests(unittest.TestCase):
         self.assertEqual(self.post("/api/leave", data).status_code, 409)
         leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == own.id).order_by(LeaveRequest.id.desc()))
         self.as_role("hr@workforce.com")
-        self.assertEqual(self.post(f"/api/leave/{leave.id}/decision", {"decision": "Approved"}).status_code, 200)
+        self.assertEqual(self.post(f"/api/leave/{leave.id}/decision", {"decision": "Approved", "reason": "Coverage and allowance checked by HR."}).status_code, 200)
         self.assertEqual(self.post(f"/api/leave/{leave.id}/decision", {"decision": "Rejected"}).status_code, 409)
 
     def test_report_exports_and_photo_validation(self):

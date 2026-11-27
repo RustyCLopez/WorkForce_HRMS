@@ -40,6 +40,8 @@ PAGES = {
     "audit": ("Audit Trail", "See who changed what, when, and why."),
     "settings": ("Settings", "Manage access and configure payroll contribution tables."),
     "profile": ("My Profile", "Your account, your photo, your workspace."),
+    "dtr": ("Daily Time Records", "Review every day in a cutoff, including leave and missing scans."),
+    "requests": ("Work Requests", "Review overtime and attendance corrections with a clear decision history."),
 }
 
 
@@ -205,7 +207,7 @@ def page(page):
 def module_context(page):
     if page not in PAGES:
         abort(404)
-    if not current_user.is_hr and page not in {"portal", "leave", "attendance", "schedules", "payroll", "profile"}:
+    if not current_user.is_hr and page not in {"portal", "leave", "attendance", "schedules", "payroll", "profile", "dtr", "requests"}:
         abort(403, "This page is restricted to HR administrators.")
     if page in {"settings", "audit"} and current_user.role != "super_admin":
         abort(403, "Only a Super Admin can access this page.")
@@ -226,6 +228,8 @@ def module_context(page):
             "leave": ("My Leave", "Request time off and follow the status of your requests."),
             "payroll": ("My Payslips", "View and download your finalized payslips."),
             "profile": ("My Profile", "Manage your photo and review your account details."),
+            "dtr": ("My DTR", "Review and download your complete daily time record."),
+            "requests": ("My Work Requests", "Request overtime approval or an attendance correction."),
         }
         context["title"], context["subtitle"] = employee_titles[page]
     if page == "dashboard":
@@ -238,16 +242,14 @@ def module_context(page):
         monday = selected_date - timedelta(days=selected_date.weekday())
         context["week_days"] = [monday + timedelta(days=i) for i in range(7)]
         context["shift_for"] = shift_for
-        context["assignments"] = db.session.scalars(owned_query(ShiftAssignment).order_by(ShiftAssignment.starts_on.desc()).limit(40)).all()
     elif page == "leave":
-        context["leaves"] = db.session.scalars(owned_query(LeaveRequest).order_by(LeaveRequest.id.desc())).all()
+        year = integer(request.args.get("year", local_date().year), "leave year", 2000, 2200)
+        from datetime import date
+        context["leaves"] = db.session.scalars(owned_query(LeaveRequest).where(LeaveRequest.starts_on.between(date(year, 1, 1), date(year, 12, 31))).order_by(LeaveRequest.id.desc())).all()
         context["leaves"] = [l for l in context["leaves"] if not status or l.status == status]
     elif page == "payroll":
         context["payrolls"] = db.session.scalars(owned_query(Payroll).order_by(Payroll.id.desc())).all()
         context["rates"] = payroll_rates()
-    elif page == "scan-history":
-        query = owned_query(ScanLog).order_by(ScanLog.id.desc()).limit(200)
-        context["scans"] = [r for r in db.session.scalars(query).all() if not q or q.lower() in f"{r.employee.name if r.employee else ''} {r.outcome}".lower()]
     elif page == "portal":
         employee = current_user.employee
         context["employee"] = employee
@@ -256,16 +258,16 @@ def module_context(page):
             context["personal_payrolls"] = db.session.scalars(select(Payroll).where(Payroll.employee_id == employee.id, Payroll.status == "Finalized").order_by(Payroll.id.desc()).limit(4)).all()
             context["personal_shift"] = shift_for(employee, local_date())
             context["personal_attendance"] = phone_attendance_state(employee)
-            used = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
-                LeaveRequest.status == "Approved", LeaveRequest.kind != "Unpaid", LeaveRequest.starts_on >= local_date().replace(month=1, day=1))).all()
-            context["leave_balance"] = max(0, employee.leave_allowance - sum(l.days for l in used))
+            from .workflow_services import leave_ledger
+            ledger = leave_ledger(employee, local_date().year)
+            context["leave_balance"], context["leave_reserved"] = ledger["available"], ledger["reserved"]
     elif page == "reports":
         context.update(dashboard_data())
-    elif page == "audit":
-        context["logs"] = db.session.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(200)).all()
     elif page == "settings":
         context["users"] = db.session.scalars(select(User).order_by(User.name)).all()
         context["rates_json"] = json.dumps(payroll_rates(), indent=2)
+    from .workflows import workflow_context
+    context.update(workflow_context(page, employees))
     return context
 
 
@@ -599,53 +601,8 @@ def id_events(public_id):
 @web.post("/api/attendance/override")
 @hr_required
 def override_attendance():
-    data = payload()
-    employee = db.get_or_404(Employee, integer(data.get("employee_id"), "employee"))
-    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
-    day = read_date(data.get("date"), "attendance date")
-    reason = text_value(data, "reason", 10, 1000)
-    category = data.get("category")
-    if category not in {"Business meeting", "Client visit", "Company errand", "Fieldwork", "Missed scan", "Other authorized work"}:
-        abort(400, "Select a valid attendance adjustment category.")
-    if db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id, Payroll.status == "Finalized", Payroll.starts_on <= day, Payroll.ends_on >= day)):
-        abort(409, "This period has finalized payroll. A Super Admin must reopen it with a reason before attendance can change.")
-    shift = shift_for(employee, day)
-    if not shift:
-        abort(400, "Assign a shift to this employee first.")
-    try:
-        local_in = datetime.fromisoformat(data.get("time_in", ""))
-        local_out = datetime.fromisoformat(data["time_out"]) if data.get("time_out") else None
-        if local_in.tzinfo or (local_out and local_out.tzinfo):
-            abort(400, "Enter attendance times as Philippine local times without a timezone suffix.")
-        time_in = to_utc(local_in)
-        time_out = to_utc(local_out) if local_out else None
-    except (ValueError, TypeError):
-        abort(400, "Enter a valid Time In and optional Time Out.")
-    start, end = shift_window(shift, day)
-    if not to_utc(start - timedelta(hours=4)) <= time_in <= to_utc(end):
-        abort(400, "Time In must belong to the selected shift.")
-    if time_out and (time_out <= time_in or time_out - time_in > timedelta(hours=24)):
-        abort(400, "Time Out must be after Time In and within 24 hours.")
-    if time_in > utcnow() or (time_out and time_out > utcnow()):
-        abort(400, "Attendance corrections cannot record future times.")
-    record = db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date == day).with_for_update())
-    overlap = db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id,
-        Attendance.shift_date != day, Attendance.time_in < (time_out or time_in + timedelta(seconds=1)),
-        or_(Attendance.time_out.is_(None), Attendance.time_out > time_in)))
-    if overlap:
-        abort(409, "This correction overlaps another attendance entry.")
-    before = {"time_in": record.time_in.isoformat() if record.time_in else None, "time_out": record.time_out.isoformat() if record.time_out else None, "source": record.source} if record else None
-    if not record:
-        record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day)
-        record.shift = shift
-        db.session.add(record)
-    record.time_in, record.time_out = time_in, time_out
-    record.source = "HR Adjusted"
-    record.status = "HR Adjusted" if category == "Missed scan" else "Official Business"
-    refresh_attendance(record)
-    audit("Attendance override", f"{employee.number} / {day}", before=before,
-        after={"time_in": time_in.isoformat(), "time_out": time_out.isoformat() if time_out else None, "category": category}, reason=reason)
-    notify("Attendance adjusted", f"HR updated your attendance for {day}: {category}.", employee=employee, hr=True)
+    from .workflow_services import apply_attendance_override
+    apply_attendance_override(payload())
     db.session.commit()
     return jsonify(message="Attendance updated. The original values are retained in the audit trail.")
 
@@ -687,7 +644,12 @@ def assign_schedule():
         abort(400, "Use an assignment range of at most one year.")
     if db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date.between(start, end))):
         abort(409, "This range already has attendance records. Start the new assignment after recorded shifts.")
-    if db.session.scalar(select(ShiftAssignment).where(ShiftAssignment.employee_id == employee.id, ShiftAssignment.starts_on <= end, ShiftAssignment.ends_on >= start)):
+    from .workflow_services import assert_unlocked
+    assert_unlocked(employee.id, start, end)
+    if db.session.scalar(select(LeaveRequest.id).where(LeaveRequest.employee_id == employee.id,
+            LeaveRequest.status.in_(["Pending", "Approved"]), LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start)):
+        abort(409, "Resolve overlapping leave before assigning a schedule that changes its working-day count.")
+    if db.session.scalar(select(ShiftAssignment).where(ShiftAssignment.employee_id == employee.id, ShiftAssignment.cancelled_at.is_(None), ShiftAssignment.starts_on <= end, ShiftAssignment.ends_on >= start)):
         abort(409, "This assignment overlaps an existing assignment. Choose a different date range.")
     db.session.add(ShiftAssignment(employee_id=employee.id, shift_id=shift.id, starts_on=start, ends_on=end))
     audit("Shift assigned", employee.number, after={"shift": shift.name, "start": str(start), "end": str(end)})
@@ -706,6 +668,8 @@ def request_leave():
     start, end = form.starts_on.data, form.ends_on.data
     if start < local_date() or end < start or (end - start).days > 365 or start.year != end.year:
         abort(400, "Choose a current or future leave period within one calendar year.")
+    from .workflow_services import assert_unlocked
+    assert_unlocked(employee.id, start, end)
     existing = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
         LeaveRequest.status.in_(["Pending", "Approved"]), LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start))
     if existing:
@@ -729,7 +693,9 @@ def request_leave():
 @web.post("/api/leave/<int:leave_id>/decision")
 @hr_required
 def leave_decision(leave_id):
-    leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.id == leave_id).with_for_update())
+    reference = db.get_or_404(LeaveRequest, leave_id)
+    db.session.scalar(select(Employee).where(Employee.id == reference.employee_id).with_for_update())
+    leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.id == leave_id).with_for_update().execution_options(populate_existing=True))
     if not leave:
         abort(404)
     data = payload()
@@ -738,11 +704,15 @@ def leave_decision(leave_id):
         abort(409, "Only pending requests can be approved or rejected.")
     if leave.employee.user_id == current_user.id:
         abort(403, "Another HR administrator must review your own leave.")
+    reason = text_value(data, "reason", 10, 1000)
+    from .workflow_services import assert_unlocked
+    assert_unlocked(leave.employee_id, leave.starts_on, leave.ends_on)
     if decision == "Approved" and db.session.scalar(select(Attendance).where(Attendance.employee_id == leave.employee_id, Attendance.shift_date.between(leave.starts_on, leave.ends_on))):
         abort(409, "Attendance exists during this leave period. Review the request before approving.")
     leave.status, leave.reviewed_by = decision, current_user.id
-    audit("Leave " + decision.lower(), f"Leave {leave.id}", after={"status": decision})
-    notify("Leave " + decision.lower(), f"Your {leave.kind.lower()} leave for {leave.starts_on} to {leave.ends_on} was {decision.lower()}.", employee=leave.employee)
+    leave.review_reason, leave.reviewed_at = reason, utcnow()
+    audit("Leave " + decision.lower(), f"Leave {leave.id}", after={"status": decision}, reason=reason)
+    notify("Leave " + decision.lower(), f"Your leave for {leave.starts_on} to {leave.ends_on} was {decision.lower()}: {reason[:120]}", employee=leave.employee)
     db.session.commit()
     return jsonify(message=f"Leave request {decision.lower()}.")
 
@@ -769,6 +739,13 @@ def save_payroll():
     status = data.get("status", "Draft")
     if status not in {"Draft", "Finalized"}:
         abort(400, "Select Draft or Finalized.")
+    if status == "Finalized":
+        if figures["review_issues"]:
+            abort(409, "Resolve payroll review items first: " + "; ".join(figures["review_issues"]))
+        if data.get("review_confirmed") is not True:
+            abort(400, "Confirm that you reviewed attendance, absence policy, unpaid leave and approved overtime before finalizing.")
+        figures["reviewed_by"] = current_user.id
+        figures["reviewed_at"] = utcnow().isoformat()
     already_exempt = db.session.scalars(select(Payroll).where(Payroll.employee_id == employee.id,
         Payroll.status == "Finalized", Payroll.starts_on >= start.replace(month=1, day=1),
         Payroll.ends_on <= start.replace(month=12, day=31), Payroll.id != (payroll.id if payroll else 0))).all()
@@ -879,13 +856,35 @@ def save_rates():
             previous = threshold
         if rows[0] != [0, 0, 0]:
             abort(400, "The first bracket must be [0, 0, 0].")
-    previous = payroll_rates()
-    setting = db.session.get(Setting, "payroll_rates") or Setting(key="payroll_rates")
-    setting.value = rates
-    db.session.add(setting)
-    audit("Payroll rates updated", "Payroll settings", before=previous, after=rates, reason=text_value(data, "reason", 10, 1000))
+    from datetime import date
+    from .models import PayrollRateVersion
+    from .workflow_services import DEFAULT_POLICY, rate_configuration
+    effective = read_date(data.get("effective_from"), "effective date")
+    reason = text_value(data, "reason", 10, 1000)
+    policy = data.get("policy")
+    if not isinstance(policy, dict) or set(policy) != set(DEFAULT_POLICY):
+        abort(400, "Provide all payroll policy fields.")
+    money(policy["workdays_per_month"], "workdays per month", minimum=1, maximum=31)
+    money(policy["hours_per_day"], "hours per workday", minimum=1, maximum=24)
+    money(policy["ordinary_ot_multiplier"], "ordinary overtime multiplier", minimum=1, maximum=5)
+    for key in ["deduct_absences", "deduct_unpaid_leave"]:
+        if not isinstance(policy[key], bool):
+            abort(400, "Deduction policies must be true or false.")
+    if effective <= date(1900, 1, 1):
+        abort(400, "Choose an effective date after 1900-01-01.")
+    if db.session.scalar(select(PayrollRateVersion.id).where(PayrollRateVersion.effective_from == effective)):
+        abort(409, "A configuration already exists for that effective date. Choose a new effective date.")
+    if db.session.scalar(select(Payroll.id).where(Payroll.status == "Finalized", Payroll.ends_on >= effective)):
+        abort(409, "This effective date reaches finalized payroll. Choose a later date or arrange controlled reprocessing.")
+    if not db.session.scalar(select(PayrollRateVersion.id).limit(1)):
+        baseline = rate_configuration(date(1900, 1, 1))
+        db.session.add(PayrollRateVersion(effective_from=date(1900, 1, 1), rates=baseline["rates"],
+            policy=baseline["policy"], reason="Preserved configuration before effective-date history.", created_by=current_user.id))
+    row = PayrollRateVersion(effective_from=effective, rates=rates, policy=policy, reason=reason, created_by=current_user.id)
+    db.session.add(row)
+    audit("Payroll configuration scheduled", str(effective), after={"rates": rates, "policy": policy}, reason=reason)
     db.session.commit()
-    return jsonify(message="Contribution settings updated. Saved payslip snapshots are preserved.")
+    return jsonify(message="Effective payroll configuration saved. Existing payslip snapshots are preserved.")
 
 
 @web.post("/api/users")

@@ -41,6 +41,7 @@
 
   function updateOptions(options) {
     for (const select of document.querySelectorAll('select[name="employee_id"],select[name="shift_id"],#qr-employee')) {
+      if (content.contains(select)) continue;
       if (select.closest("dialog[open]") || select === document.activeElement || select.closest("[data-live-dirty]")) continue;
       const rows = select.name === "shift_id" ? options.shifts : options.employees;
       const signature = JSON.stringify(rows);

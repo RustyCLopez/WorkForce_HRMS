@@ -1,0 +1,3 @@
+{% if pagination is defined %}
+<nav class="pagination-bar" aria-label="Record pages"><span>{{ pagination.total }} record{{ '' if pagination.total==1 else 's' }} &middot; Page {{ pagination.number }} of {{ pagination.pages }}</span><div>{% if pagination.previous %}<a class="button secondary small-button" href="{{ pagination.previous }}">Previous</a>{% endif %}{% if pagination.next %}<a class="button secondary small-button" href="{{ pagination.next }}">Next</a>{% endif %}</div></nav>
+{% endif %}

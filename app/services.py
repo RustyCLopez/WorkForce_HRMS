@@ -100,7 +100,7 @@ def money(value, label="amount", minimum=0, maximum=10000000):
 
 def shift_for(employee, day):
     assignment = db.session.scalar(select(ShiftAssignment).where(
-        ShiftAssignment.employee_id == employee.id, ShiftAssignment.starts_on <= day,
+        ShiftAssignment.employee_id == employee.id, ShiftAssignment.cancelled_at.is_(None), ShiftAssignment.starts_on <= day,
         ShiftAssignment.ends_on >= day).order_by(ShiftAssignment.starts_on.desc()))
     return assignment.shift if assignment else employee.shift
 
@@ -286,12 +286,13 @@ def record_scan(token, expected_action=None, source="QR Scan"):
     return {"outcome": outcome, "message": detail, "success": outcome in {"Time In", "Time Out"}}
 
 
-def payroll_rates():
-    setting = db.session.get(Setting, "payroll_rates")
-    return setting.value if setting else DEFAULT_RATES
+def payroll_rates(day=None):
+    from .workflow_services import rate_configuration
+    return rate_configuration(day or local_date())["rates"]
 
 
 def compute_payroll(employee, data):
+    from .workflow_services import payroll_review, rate_configuration
     frequency = data.get("frequency", "monthly")
     if frequency not in {"monthly", "semi-monthly"}:
         abort(400, "Select monthly or semi-monthly payroll.")
@@ -310,18 +311,33 @@ def compute_payroll(employee, data):
         abort(400, "The selected dates must match the payroll frequency.")
     records = db.session.scalars(select(Attendance).where(Attendance.employee_id == employee.id,
         Attendance.shift_date.between(start, end), Attendance.time_out.is_not(None))).all()
-    available_ot = Decimal(sum(record.overtime_minutes for record in records)) / 60
-    if overtime_hours > available_ot.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
-        abort(400, f"Only {available_ot:.2f} completed attendance overtime hours are available for this period.")
-    hourly = basic_monthly / Decimal(22) / Decimal(8)
+    review = payroll_review(employee, start, end)
+    configuration = rate_configuration(start)
+    from .models import PayrollRateVersion
+    if db.session.scalar(select(PayrollRateVersion.id).where(PayrollRateVersion.effective_from > start,
+            PayrollRateVersion.effective_from <= end)):
+        abort(400, "A payroll configuration changes during this cutoff. Split the payroll period at its effective date.")
+    policy = configuration["policy"]
+    available_ot = Decimal(review["totals"]["approved_ot"]) / 60
+    if data.get("use_all_approved_ot") is True:
+        overtime_hours = available_ot
+    if data.get("use_all_approved_ot") is not True and overtime_hours * 60 > Decimal(review["totals"]["approved_ot"]):
+        abort(400, f"Only {available_ot:.2f} HR-approved overtime hours are available for this period.")
+    hourly = basic_monthly / Decimal(str(policy["workdays_per_month"])) / Decimal(str(policy["hours_per_day"]))
     if data.get("use_attendance"):
         minutes = sum(record.late_minutes + record.undertime_minutes for record in records)
         attendance_deduction = (Decimal(minutes) / 60 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    absent_days = review["totals"]["absent"] if policy["deduct_absences"] else 0
+    unpaid_days = review["totals"]["unpaid"] if policy["deduct_unpaid_leave"] else 0
+    day_rate = basic_monthly / Decimal(str(policy["workdays_per_month"]))
+    absence_deduction = (day_rate * absent_days).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    unpaid_deduction = (day_rate * unpaid_days).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    attendance_deduction += absence_deduction + unpaid_deduction
     base = (basic_monthly / factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    overtime = (overtime_hours * hourly * Decimal("1.25")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    overtime = (overtime_hours * hourly * Decimal(str(policy["ordinary_ot_multiplier"]))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     gross = base + earnings + non_taxable + overtime
     contribution_base = max(Decimal(0), (gross - non_taxable - attendance_deduction) * factor)
-    rates = payroll_rates()
+    rates = configuration["rates"]
     dec = lambda key: Decimal(str(rates[key]))
     msc = min(dec("sss_max"), max(dec("sss_min"), ((contribution_base + 250) // 500) * 500))
     sss = money(msc * dec("sss_rate") / factor)
@@ -342,8 +358,18 @@ def compute_payroll(employee, data):
         "overtime": overtime, "gross": gross, "sss": sss, "philhealth": philhealth,
         "pagibig": pagibig, "taxable": taxable, "tax": tax, "other_deductions": other_deductions,
         "attendance_deduction": attendance_deduction, "total_deductions": deductions,
-        "net": gross - deductions, "monthly_salary": basic_monthly, "overtime_hours": overtime_hours}
+        "net": gross - deductions, "monthly_salary": basic_monthly, "overtime_hours": overtime_hours,
+        "absence_deduction": absence_deduction, "unpaid_leave_deduction": unpaid_deduction}
     return {**{key: float(value) for key, value in result.items()}, "rate_version": rates["version"],
             "attendance_records": len(records), "frequency": frequency,
             "starts_on": start.isoformat(), "ends_on": end.isoformat(),
-            "rounding": "BIR published periodic bracket thresholds; half-up to centavos"}
+            "rounding": "BIR published periodic bracket thresholds; half-up to centavos",
+            "configuration": configuration, "use_attendance": bool(data.get("use_attendance")),
+            "use_all_approved_ot": data.get("use_all_approved_ot") is True,
+            "employee_snapshot": {"name": employee.name, "number": employee.number,
+                "position": employee.position, "department": employee.department},
+            "attendance_summary": review["totals"], "review_issues": review["issues"],
+            "approved_overtime_available": float(available_ot),
+            "dtr_snapshot": [{**row, "date": str(row["date"]),
+                "time_in": row["time_in"].isoformat() if row["time_in"] else None,
+                "time_out": row["time_out"].isoformat() if row["time_out"] else None} for row in review["rows"]]}

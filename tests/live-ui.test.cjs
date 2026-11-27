@@ -344,3 +344,56 @@ test("payroll reopening uses an in-app reason dialog and submits the written rea
   assert.equal(JSON.parse(request.options.body).reason, "Correct verified attendance adjustment.");
   assert.equal(dialog.open, false);
 });
+
+test("live request controls open the reason dialog and submit the capped OT decision", async t => {
+  const { window, state, requests } = setup(t);
+  window.document.body.insertAdjacentHTML("beforeend", `<dialog id="workflow-decision-dialog"><form id="workflow-decision-form" data-api-form><h2 id="workflow-decision-title"></h2><input id="workflow-decision" name="decision"><div id="workflow-minutes-field" hidden><input id="workflow-minutes" name="approved_minutes" type="number"></div><textarea id="workflow-reason" name="reason"></textarea><button>Save</button></form></dialog>`);
+  state.html = '<button data-workflow-url="/api/requests/overtime/8/decision" data-decision="Approved" data-minutes="45" data-workflow-title="Approve overtime">Approve</button>';
+  await window.WorkForceLive.refresh();
+  window.document.querySelector("[data-workflow-url]").click();
+  const form = window.document.getElementById("workflow-decision-form");
+  assert.equal(form.closest("dialog").open, true);
+  assert.equal(form.elements.approved_minutes.max, "45");
+  assert.equal(form.elements.approved_minutes.required, true);
+  form.elements.approved_minutes.value = "30";
+  form.elements.reason.value = "Approved only the verified customer support time.";
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await delay(10);
+  const saved = requests.find(row => row.url.endsWith("/api/requests/overtime/8/decision"));
+  assert.equal(JSON.parse(saved.options.body).approved_minutes, "30");
+  assert.equal(JSON.parse(saved.options.body).decision, "Approved");
+  state.html = '<button data-workflow-url="/api/leave/9/decision" data-decision="Rejected">Reject</button>';
+  await window.WorkForceLive.refresh();
+  window.document.querySelector("[data-workflow-url]").click();
+  assert.equal(form.elements.approved_minutes.required, false);
+  assert.equal(form.elements.approved_minutes.disabled, true);
+});
+
+test("payroll preview explains unresolved attendance and requires review to finalize", async t => {
+  const { window } = setup(t);
+  const document = window.document;
+  const form = document.getElementById("payroll-form");
+  form.insertAdjacentHTML("afterbegin", '<select name="status"><option>Draft</option><option selected>Finalized</option></select><input name="review_confirmed" type="checkbox"><input id="pay-overtime" name="overtime_hours" value="0">');
+  document.getElementById("payroll-dialog").insertAdjacentHTML("beforeend", '<div id="pay-review"></div>');
+  const original = window.fetch;
+  let issues = ["1 attendance record(s) missing Time Out"];
+  window.fetch = async (url, options) => String(url) === "/api/payroll/preview" ? { ok: true, json: async () => ({
+    net: 30000, attendance_summary: { absent: 1, unpaid: 0 }, approved_overtime_available: .75,
+    configuration: { effective_from: "2026-11-01", policy: { workdays_per_month: 22, hours_per_day: 8, deduct_absences: false, deduct_unpaid_leave: false } },
+    review_issues: issues,
+  }) } : original(url, options);
+  form.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await delay(350);
+  assert.match(document.getElementById("pay-review").textContent, /missing Time Out/);
+  assert.equal(document.getElementById("save-payroll").disabled, true);
+  issues = [];
+  form.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await delay(350);
+  assert.equal(document.getElementById("save-payroll").disabled, true);
+  form.elements.review_confirmed.checked = true;
+  form.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await delay(350);
+  assert.equal(document.getElementById("save-payroll").disabled, false);
+  document.querySelector("#pay-review button").click();
+  assert.equal(form.elements.overtime_hours.value, "0.7500");
+});

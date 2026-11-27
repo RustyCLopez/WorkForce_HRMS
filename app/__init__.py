@@ -54,6 +54,9 @@ def create_app(test_config=None):
         engine_options = dict(app.config["SQLALCHEMY_ENGINE_OPTIONS"])
         engine_options.setdefault("pool_recycle", 1800)
         engine_options.setdefault("pool_timeout", 5)
+        # The employee row lock serializes writes. Subsequent reads must see
+        # commits made before that lock was acquired, including queued requests.
+        engine_options.setdefault("isolation_level", "READ COMMITTED")
         connection_options = dict(engine_options.get("connect_args", {}))
         connection_options.setdefault("connect_timeout", 5)
         connection_options.setdefault("read_timeout", 10)
@@ -72,6 +75,10 @@ def create_app(test_config=None):
     from .routes import web
     from .services import local_date, local_time
     app.register_blueprint(web)
+    from .workflows import workflows
+    app.register_blueprint(workflows)
+    from .backup import register_backup_commands
+    register_backup_commands(app)
 
     @login_manager.user_loader
     def load_user(user_id):
