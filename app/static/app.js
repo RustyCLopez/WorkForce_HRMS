@@ -2,9 +2,16 @@
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const csrf = $('meta[name="csrf-token"]')?.content;
+let csrf = $('meta[name="csrf-token"]')?.content;
 let toastTimer;
 let qrTimer;
+
+function on(type, selector, handler) {
+  document.addEventListener(type, event => {
+    const target = event.target.closest(selector);
+    if (target && !target.disabled) handler(event, target);
+  });
+}
 
 function toast(message, error = false) {
   const node = $("#toast");
@@ -64,9 +71,9 @@ function confirmAction(message, title = "Confirm action") {
   });
 }
 
-$$('[data-open]').forEach(button => button.addEventListener("click", () => openDialog(button.dataset.open)));
-$$('[data-close]').forEach(button => button.addEventListener("click", () => button.closest("dialog").close("cancel")));
-$$('[data-dismiss]').forEach(button => button.addEventListener("click", () => button.closest(".flash").remove()));
+on("click", "[data-open]", (event, button) => openDialog(button.dataset.open));
+on("click", "[data-close]", (event, button) => button.closest("dialog").close("cancel"));
+on("click", "[data-dismiss]", (event, button) => button.closest(".flash").remove());
 $("#menu-toggle")?.addEventListener("click", () => $("#sidebar").classList.toggle("open"));
 document.addEventListener("click", event => {
   if (!event.target.closest("#sidebar, #menu-toggle")) $("#sidebar")?.classList.remove("open");
@@ -76,28 +83,29 @@ document.addEventListener("click", event => {
   }
 });
 
-$$('[data-api-form]').forEach(form => form.addEventListener("submit", async event => {
+on("submit", "[data-api-form]", async (event, form) => {
   event.preventDefault();
   const submit = $('button:not([type="button"])', form);
   if (submit) submit.disabled = true;
   try {
     const result = await api(form.action, formData(form));
     form.closest("dialog")?.close();
-    sessionStorage.setItem("workforce-flash", result.message);
-    location.reload();
+    form?.removeAttribute("data-live-dirty");
+    toast(result.message);
+    await refreshSnapshot();
   } catch (error) { toast(error.message, true); }
   finally { if (submit) submit.disabled = false; }
-}));
+});
 
-$$('[data-api-action]').forEach(button => button.addEventListener("click", async () => {
+on("click", "[data-api-action]", async (event, button) => {
   if (button.dataset.confirm && !await confirmAction(button.dataset.confirm)) return;
   button.disabled = true;
   try {
     const result = await api(button.dataset.apiAction, JSON.parse(button.dataset.json || "{}"));
-    sessionStorage.setItem("workforce-flash", result.message);
-    location.reload();
+    toast(result.message);
+    await refreshSnapshot();
   } catch (error) { toast(error.message, true); button.disabled = false; }
-}));
+});
 
 const employeeForm = $("#employee-form");
 function resetEmployeeForm() {
@@ -109,7 +117,7 @@ function resetEmployeeForm() {
 }
 $("#add-employee")?.addEventListener("click", resetEmployeeForm);
 if (employeeForm && new URLSearchParams(location.search).has("add")) { resetEmployeeForm(); openDialog("employee-dialog"); }
-$$('[data-edit-employee]').forEach(button => button.addEventListener("click", async () => {
+on("click", "[data-edit-employee]", async (event, button) => {
   try {
     const employee = await api(`/api/employees/${button.dataset.editEmployee}`, {}, { method: "GET" });
     employeeForm.reset();
@@ -120,7 +128,7 @@ $$('[data-edit-employee]').forEach(button => button.addEventListener("click", as
     $("#employee-dialog-title").textContent = "Edit employee";
     openDialog("employee-dialog");
   } catch (error) { toast(error.message, true); }
-}));
+});
 
 let activeEmployeeQR;
 let qrInFlight = false;
@@ -193,24 +201,25 @@ async function renderQR(employeeId, personal = false) {
     if (employeeSelect) employeeSelect.disabled = false;
   }
 }
-$$('[data-qr]').forEach(button => button.addEventListener("click", () => {
+on("click", "[data-qr]", (event, button) => {
   if (qrInFlight) return;
   activeEmployeeQR = button.dataset.qr;
   openDialog("qr-dialog"); renderQR(activeEmployeeQR);
-}));
+});
 $("#qr-refresh")?.addEventListener("click", () => { if (activeEmployeeQR) renderQR(activeEmployeeQR); });
 $("#qr-dialog")?.addEventListener("close", () => clearInterval(qrTimer));
-$$('[data-personal-qr]').forEach(button => button.addEventListener("click", () => renderQR(button.dataset.personalQr, true)));
-$$('[data-photo]').forEach(button => button.addEventListener("click", () => {
+on("click", "[data-personal-qr]", (event, button) => renderQR(button.dataset.personalQr, true));
+on("click", "[data-photo]", (event, button) => {
   $("#photo-form").action = `/api/employees/${button.dataset.photo}/photo`;
   openDialog("photo-dialog");
-}));
-$$('[data-upload-form]').forEach(form => form.addEventListener("submit", async event => {
+});
+on("submit", "[data-upload-form]", async (event, form) => {
   event.preventDefault();
   const submit = $('button:not([type="button"])', form); submit.disabled = true;
-  try { await api(form.action, new FormData(form), { upload: true }); location.reload(); }
-  catch (error) { toast(error.message, true); submit.disabled = false; }
-}));
+  try { const result = await api(form.action, new FormData(form), { upload: true }); form.closest("dialog")?.close(); toast(result.message); await refreshSnapshot(); }
+  catch (error) { toast(error.message, true); }
+  finally { submit.disabled = false; }
+});
 
 $("#scan-form")?.addEventListener("submit", async event => {
   event.preventDefault();
@@ -279,38 +288,41 @@ payrollForm?.addEventListener("submit", async event => {
   $("#save-payroll").disabled = true;
   try {
     const result = await api("/api/payroll", data);
-    sessionStorage.setItem("workforce-flash", result.message); location.reload();
-  } catch (error) { toast(error.message, true); $("#save-payroll").disabled = false; }
+    payrollForm.closest("dialog")?.close();
+    toast(result.message); await refreshSnapshot();
+  } catch (error) { toast(error.message, true); }
+  finally { $("#save-payroll").disabled = false; }
 });
-$$('[data-reopen]').forEach(button => button.addEventListener("click", async () => {
+on("click", "[data-reopen]", async (event, button) => {
   const reason = window.prompt("Explain why this finalized payroll needs to be reopened (at least 10 characters):");
   if (reason === null) return;
-  try { const result = await api(`/api/payroll/${button.dataset.reopen}/reopen`, { reason }); sessionStorage.setItem("workforce-flash", result.message); location.reload(); }
+  try { const result = await api(`/api/payroll/${button.dataset.reopen}/reopen`, { reason }); toast(result.message); await refreshSnapshot(); }
   catch (error) { toast(error.message, true); }
-}));
+});
 
-$$('[data-report]').forEach(link => link.addEventListener("click", () => {
+on("click", "[data-report]", (event, link) => {
   const url = new URL(link.href);
   url.searchParams.set("start", $("#report-start").value);
   url.searchParams.set("end", $("#report-end").value);
   link.href = url;
-}));
-$("#rates-form")?.addEventListener("submit", async event => {
+});
+on("submit", "#rates-form", async (event, form) => {
   event.preventDefault();
   try {
     const rates = JSON.parse($("#rates-json").value);
     if (!await confirmAction("Apply this contribution table to future payroll calculations? Saved payslip snapshots will be retained.", "Update payroll rates")) return;
-    const result = await api("/api/settings/rates", { rates, reason: $("#rates-reason").value }); toast(result.message);
+    const result = await api("/api/settings/rates", { rates, reason: $("#rates-reason").value }); form.removeAttribute("data-live-dirty"); toast(result.message); await refreshSnapshot();
   } catch (error) { toast(error instanceof SyntaxError ? "Check the JSON syntax before saving." : error.message, true); }
 });
-$$('[data-access-form]').forEach(form => form.addEventListener("submit", async event => {
+on("submit", "[data-access-form]", async (event, form) => {
   event.preventDefault();
   if (!await confirmAction("Apply these account permissions?", "Update user access")) return;
   try {
     const result = await api(`/api/users/${form.dataset.userId}/access`, formData(form));
-    sessionStorage.setItem("workforce-flash", result.message); location.reload();
+    form.removeAttribute("data-live-dirty");
+    toast(result.message); await refreshSnapshot();
   } catch (error) { toast(error.message, true); }
-}));
+});
 
 $("#notification-toggle")?.addEventListener("click", () => {
   const panel = $("#notification-panel"); panel.hidden = !panel.hidden;
@@ -321,72 +333,32 @@ $("#mark-read")?.addEventListener("click", async () => {
   catch (error) { toast(error.message, true); }
 });
 
-let snapshotInFlight = false;
 async function refreshSnapshot() {
-  if (snapshotInFlight || document.body.dataset.authenticated !== "true" || document.hidden) return;
-  snapshotInFlight = true;
-  try {
-    const data = await api("/api/snapshot", {}, { method: "GET" });
-    $("#notification-dot")?.toggleAttribute("hidden", !data.unread);
-    const list = $("#notification-list");
-    if (list) {
-      list.replaceChildren();
-      for (const item of data.notifications) {
-        const entry = make("article", "notification-entry" + (item.read ? "" : " unread"));
-        entry.append(make("strong", "", item.title), make("p", "", item.message), make("small", "", item.time)); list.append(entry);
-      }
-      if (!data.notifications.length) list.append(make("div", "empty", "You're all caught up."));
-    }
-    if (data.counts) {
-      for (const [key, value] of Object.entries(data.counts)) $$(`[data-count="${key}"]`).forEach(node => { node.textContent = value; });
-      const percent = data.counts.active ? data.counts.present / data.counts.active * 100 : 0;
-      $("#attendance-donut")?.style.setProperty("--percent", percent);
-      const percentNode = $("#attendance-percent");
-      if (percentNode) { percentNode.replaceChildren(document.createTextNode(String(Math.round(percent))), make("small", "", "%")); }
-    }
-    const departmentChart = $("#department-chart");
-    if (departmentChart && data.departments?.length) {
-      const maxCount = Math.max(...data.departments.map(item => item[1]), 1);
-      departmentChart.replaceChildren();
-      data.departments.forEach(([name, count], index) => {
-        const column = make("div", "bar-column");
-        const track = make("div", "bar-track");
-        const fill = make("div", "bar-fill" + (index ? "" : " highlight"));
-        fill.style.height = `${count / maxCount * 100}%`;
-        track.append(fill); column.append(make("span", "bar-value", count), track, make("span", "bar-name", name));
-        departmentChart.append(column);
-      });
-    }
-    if (document.body.dataset.page === "attendance") {
-      const liveUrl = "/api/attendance/live" + location.search;
-      const live = await api(liveUrl, {}, { method: "GET" });
-      // This HTML is rendered and escaped by our same-origin Jinja template.
-      $("#attendance-rows").innerHTML = live.html;
-    }
-    const activity = $("#activity-feed");
-    if (activity && data.scans?.length) {
-      activity.replaceChildren();
-      for (const item of data.scans) {
-        const entry = make("div", "activity-item");
-        const glyph = make("span", "activity-icon" + (item.outcome === "Time Out" ? " out" : ""));
-        glyph.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><use href="/static/icons.svg#clock"/></svg>';
-        const details = make("div"); details.append(make("strong", "", item.name), make("p", "", item.outcome));
-        entry.append(glyph, details, make("time", "", item.time)); activity.append(entry);
-      }
-    }
-    const label = $("#live-label");
-    if (label) label.textContent = `Updated ${data.updated_at} PHT`;
-  } catch {
-    const label = $("#live-label");
-    if (label) label.textContent = "Connection interrupted · retrying";
-  } finally {
-    snapshotInFlight = false;
-  }
+  return window.WorkForceLive?.refresh();
 }
-if (document.body.dataset.authenticated === "true") {
-  refreshSnapshot();
-  setInterval(refreshSnapshot, 5000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshSnapshot(); });
-}
+
+document.addEventListener("workforce:updated", () => {
+  if ($("#payroll-dialog")?.open) schedulePayrollPreview();
+});
+
 const savedFlash = sessionStorage.getItem("workforce-flash");
 if (savedFlash) { sessionStorage.removeItem("workforce-flash"); toast(savedFlash); }
+
+$("#profile-photo-file")?.addEventListener("change", event => {
+  const file = event.target.files[0];
+  const image = $("#profile-photo-preview");
+  image.hidden = true;
+  $("#profile-preview-hint").hidden = false;
+  if (!file) return;
+  if (file.size > 4 * 1024 * 1024 || (file.type && !["image/jpeg", "image/png", "image/webp"].includes(file.type))) {
+    event.target.value = "";
+    toast("Choose a JPG, PNG, or WebP photo up to 4 MB.", true);
+    return;
+  }
+  const reader = new FileReader();
+  reader.addEventListener("load", () => {
+    image.src = reader.result; image.hidden = false;
+    $("#profile-preview-hint").hidden = true;
+  });
+  reader.readAsDataURL(file);
+});

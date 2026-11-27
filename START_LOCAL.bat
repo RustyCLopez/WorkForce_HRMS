@@ -17,6 +17,10 @@ if errorlevel 1 (
     ".venv\Scripts\python.exe" -m pip install -r requirements.txt
     if errorlevel 1 goto :failed
 )
+".venv\Scripts\python.exe" -m flask --app app check-db --connection-only
+if errorlevel 1 goto :failed
+".venv\Scripts\python.exe" -m flask --app app db upgrade
+if errorlevel 1 goto :failed
 ".venv\Scripts\python.exe" -m flask --app app check-db
 if errorlevel 1 goto :failed
 echo.

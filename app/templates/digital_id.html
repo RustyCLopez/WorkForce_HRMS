@@ -4,21 +4,13 @@
 <main class="digital-id-page {{ 'phone-attendance-page' if attendance_qr }}">
   <a class="brand" href="{{ url_for('web.dashboard') }}"><img src="{{ url_for('static',filename='logo.svg') }}" width="34" height="34" alt="">Work<span>Force</span></a>
   {% if employee %}
-  <section class="card public-id">
-    <div class="id-top-strip"><span>OFFICIAL EMPLOYEE ID</span>{{ icon('shield',23) }}</div>
-    <div class="public-id-body">
-      {{ avatar(employee,'large') }}
-      <h1>{{ employee.name }}</h1><p>{{ employee.position }}</p>
-      <span class="muted-pill">{{ employee.department }}</span>
-      <div class="id-rule"></div><small>EMPLOYEE NUMBER</small>
-      <strong class="employee-number">{{ employee.number }}</strong>
-      <span class="badge active">Active employee</span>
-    </div>
-    <div class="id-bottom-strip">WorkForce · Human Resource Management</div>
+  <section class="card public-id" id="public-employee-card" data-id="{{ employee.public_id }}">
+    {% include 'partials/employee_card.html' %}
   </section>
   {% if attendance_qr %}
   <section class="card phone-attendance" id="phone-attendance"
       data-endpoint="{{ url_for('web.phone_attendance', token=token) }}"
+      data-events="{{ url_for('web.phone_events', token=token) }}"
       data-state="{{ attendance_state|tojson|forceescape }}">
     <div class="phone-section-heading"><h2>Your attendance</h2><span class="phone-status" id="phone-status">{{ attendance_state.status }}</span></div>
     <p class="phone-shift"><span id="phone-shift-name">{{ attendance_state.shift_name }}</span> · <span id="phone-shift-date">{{ attendance_state.date_label }}</span></p>
@@ -51,4 +43,4 @@
   <small class="id-privacy">Only basic work identity is displayed. Private records remain protected.</small>
 </main>
 {% endblock %}
-{% block dialogs %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js') }}" defer></script>{% endif %}{% endblock %}
+{% block dialogs %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js') }}" defer></script>{% elif employee %}<script src="{{ url_for('static', filename='id.js') }}" defer></script>{% endif %}{% endblock %}

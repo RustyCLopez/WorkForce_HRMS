@@ -1,4 +1,4 @@
-{% extends 'base.html' %}{% from 'macros.html' import icon, avatar, badge, empty, field %}
+{% extends 'base.html' %}{% from 'macros.html' import icon, avatar, badge, empty, field, user_avatar %}
 {% block actions %}
 {% if page=='employees' %}<button class="button" data-open="employee-dialog" id="add-employee">{{ icon('plus',18) }} Add employee</button>
 {% elif page=='attendance' and current_user.is_hr %}<button class="button secondary" data-open="override-dialog">{{ icon('edit',16) }} HR adjustment</button><button class="button secondary" data-open="scanner-dialog">{{ icon('qr',18) }} USB scanner</button><button class="button" data-open="qr-dialog" id="open-phone-qr">{{ icon('qr',18) }} Phone attendance QR</button>

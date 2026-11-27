@@ -1,0 +1,169 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { JSDOM } = require("jsdom");
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const initial = `<form id="filters"><input id="query" name="q" value=""><button>Filter</button></form>
+  <input id="report-start" type="date" value="2026-11-01">
+  <div id="personal-qr" data-live-preserve><strong id="active-qr">Keep this generated QR</strong></div>
+  <table><tbody id="records"><tr><td>Initial record</td></tr></tbody></table>`;
+
+function setup(t, { role = "super_admin", streaming = true } = {}) {
+  const dom = new JSDOM(`<!doctype html><head><meta name="csrf-token" content="initial-csrf"></head>
+    <body data-authenticated="true" data-page="employees" data-role="${role}">
+    <a id="account-identity"></a><span id="notification-dot"></span><div id="notification-list"></div>
+    <span data-count="pending"></span><span class="live-status"><span id="live-label"></span></span>
+    <div id="live-content">${initial}</div><div id="toast" hidden></div>
+    <dialog id="employee-dialog"><h2 id="employee-dialog-title"></h2><form id="employee-form"><input name="name" value="Unsaved employee draft"></form></dialog>
+    <dialog id="payroll-dialog"><form id="payroll-form"><input name="salary" type="number" value="30000" required><input name="employee_id" value="1"><button id="save-payroll">Save payroll</button></form><span id="pay-net"></span><span id="pay-error"></span><div id="pay-lines"></div></dialog>
+    <dialog id="profile-photo-dialog"><form data-upload-form action="/api/profile/photo"><img id="profile-photo-preview" hidden><span id="profile-preview-hint"></span><input id="profile-photo-file" name="photo" type="file"><button>Save photo</button></form></dialog>
+    </body>`, { url: "http://localhost/employees", runScripts: "outside-only", pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new window.Event("close")); };
+  class FakeEventSource {
+    static instances = [];
+    static OPEN = 1;
+    static CLOSED = 2;
+    constructor(url) { this.url = url; this.readyState = 1; this.listeners = {}; FakeEventSource.instances.push(this); }
+    addEventListener(type, callback) { (this.listeners[type] ||= []).push(callback); }
+    emit(type) { for (const callback of this.listeners[type] || []) callback(new window.Event(type)); }
+    close() { this.readyState = 2; }
+  }
+  if (streaming) window.EventSource = FakeEventSource;
+  const state = { html: initial, identity_html: "<span>Current account</span>", role, csrf_token: "fresh-csrf",
+    notifications: [], unread: 0, updated_at: "08:00:00 AM", options: { employees: [], shifts: [] }, counts: { pending: 0 } };
+  const requests = [];
+  window.fetch = async (url, options = {}) => {
+    requests.push({ url: String(url), options });
+    let body;
+    if (String(url).startsWith("/api/live-view")) body = structuredClone(state);
+    else if (String(url) === "/api/employees/99") body = { id: 99, name: "Newly added employee" };
+    else if (String(url) === "/api/payroll/preview") body = { net: 43210 };
+    else body = { message: "Saved successfully." };
+    return { ok: true, status: 200, json: async () => body };
+  };
+  const context = dom.getInternalVMContext();
+  for (const filename of ["vendor/morphdom-2.7.8.min.js", "app.js", "live.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "app", "static", filename), "utf8"), context, { filename });
+  }
+  return { window, state, requests, FakeEventSource };
+}
+
+test("live rendering preserves focused filters, report dates, generated QR, and open-dialog drafts", async t => {
+  const { window, state } = setup(t);
+  await window.WorkForceLive.refresh();
+  const document = window.document;
+  const query = document.getElementById("query");
+  query.value = "Unsaved search";
+  query.focus(); query.setSelectionRange(3, 7);
+  query.dispatchEvent(new window.Event("input", { bubbles: true }));
+  const reportDate = document.getElementById("report-start");
+  reportDate.value = "2026-10-01";
+  reportDate.dispatchEvent(new window.Event("change", { bubbles: true }));
+  const qr = document.getElementById("personal-qr");
+  const dialog = document.getElementById("employee-dialog");
+  dialog.showModal();
+  state.html = initial.replace("Initial record", "Record received from another device");
+  state.identity_html = '<img class="avatar" src="data:image/jpeg;base64,newphoto" alt="New photo">';
+  await window.WorkForceLive.refresh();
+  assert.equal(query.value, "Unsaved search");
+  assert.equal(document.activeElement, query);
+  assert.equal(query.selectionStart, 3);
+  assert.equal(query.selectionEnd, 7);
+  assert.equal(reportDate.value, "2026-10-01");
+  assert.equal(document.getElementById("personal-qr"), qr);
+  assert.match(document.getElementById("records").textContent, /another device/);
+  assert.equal(document.querySelector("#employee-form input").value, "Unsaved employee draft");
+  assert.equal(dialog.open, true);
+  assert.equal(document.querySelector("#account-identity img").alt, "New photo");
+});
+
+test("new controls added by a live update retain editing and save behavior", async t => {
+  const { window, state, requests } = setup(t);
+  await window.WorkForceLive.refresh();
+  state.html = '<button data-edit-employee="99">Edit new employee</button><button data-api-action="/api/example/save">Save new record</button>';
+  await window.WorkForceLive.refresh();
+  window.document.querySelector("[data-edit-employee]").click();
+  await delay(10);
+  assert.equal(window.document.querySelector("#employee-form input").value, "Newly added employee");
+  assert.equal(window.document.getElementById("employee-dialog").open, true);
+  window.document.querySelector("[data-api-action]").click();
+  await delay(10);
+  const save = requests.find(request => request.url === "/api/example/save");
+  assert.ok(save);
+  assert.equal(save.options.method, "POST");
+  assert.equal(save.options.headers["X-CSRFToken"], "fresh-csrf");
+  assert.equal(window.document.getElementById("toast").textContent, "Saved successfully.");
+});
+
+test("server-pushed invalidations update content and reconnect after a hidden tab returns", async t => {
+  const { window, state, FakeEventSource } = setup(t);
+  await window.WorkForceLive.refresh();
+  state.html = "<p>Attendance arrived through the live connection</p>";
+  const source = FakeEventSource.instances.at(-1);
+  source.emit("change");
+  await delay(160);
+  assert.match(window.document.getElementById("live-content").textContent, /Attendance arrived/);
+  let hidden = true;
+  Object.defineProperty(window.document, "hidden", { configurable: true, get: () => hidden });
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+  assert.equal(source.readyState, FakeEventSource.CLOSED);
+  hidden = false;
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+  await delay(10);
+  assert.notEqual(FakeEventSource.instances.at(-1), source);
+  assert.equal(FakeEventSource.instances.at(-1).readyState, FakeEventSource.OPEN);
+});
+
+test("all roles can preview and submit their photo without a page reload", async t => {
+  for (const role of ["super_admin", "hr_admin", "employee"]) {
+    const { window, state, requests } = setup(t, { role });
+    await window.WorkForceLive.refresh();
+    const input = window.document.getElementById("profile-photo-file");
+    const file = new window.File([new Uint8Array([1, 2, 3])], "photo.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    input.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await delay(30);
+    assert.equal(window.document.getElementById("profile-photo-preview").hidden, false);
+    state.identity_html = '<img class="avatar" src="data:image/jpeg;base64,saved" alt="Saved profile photo">';
+    const dialog = window.document.getElementById("profile-photo-dialog");
+    dialog.showModal();
+    dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await delay(20);
+    const request = requests.find(item => item.url === "http://localhost/api/profile/photo");
+    assert.ok(request, role);
+    assert.ok(request.options.body instanceof window.FormData);
+    assert.equal(dialog.open, false);
+    assert.equal(window.document.querySelector("#account-identity img").alt, "Saved profile photo");
+  }
+});
+
+test("a browser without EventSource can still refresh its authorized view", async t => {
+  const { window, state } = setup(t, { streaming: false });
+  await window.WorkForceLive.refresh();
+  state.html = "<p>Fallback refresh still works</p>";
+  await window.WorkForceLive.refresh();
+  assert.match(window.document.getElementById("live-content").textContent, /Fallback refresh/);
+});
+
+test("an open payroll preview recalculates after live changes while retaining its inputs", async t => {
+  const { window, state, requests } = setup(t);
+  await window.WorkForceLive.refresh();
+  const dialog = window.document.getElementById("payroll-dialog");
+  dialog.showModal();
+  dialog.querySelector('[name="salary"]').value = "35000";
+  state.html = "<p>Attendance and payroll rules changed in another session</p>";
+  await window.WorkForceLive.refresh();
+  await delay(350);
+  const preview = requests.findLast(request => request.url === "/api/payroll/preview");
+  assert.ok(preview);
+  assert.equal(JSON.parse(preview.options.body).salary, "35000");
+  assert.equal(dialog.querySelector('[name="salary"]').value, "35000");
+  assert.match(window.document.getElementById("pay-net").textContent, /43,210/);
+  assert.equal(window.document.getElementById("save-payroll").disabled, false);
+});

@@ -9,3 +9,4 @@ __pycache__/
 artifacts/
 *.zip
 dist/
+node_modules/

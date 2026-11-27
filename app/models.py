@@ -18,7 +18,12 @@ class User(UserMixin, db.Model):
     active = db.Column(db.Boolean, nullable=False, default=True)
     failed_logins = db.Column(db.Integer, nullable=False, default=0)
     locked_until = db.Column(db.DateTime)
+    photo = db.Column(db.Text)
     employee = db.relationship("Employee", back_populates="user", uselist=False)
+
+    @property
+    def avatar_photo(self):
+        return self.photo or (self.employee.photo if self.employee else None)
 
     @property
     def is_active(self):

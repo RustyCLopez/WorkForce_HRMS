@@ -1,5 +1,9 @@
 # Applying ELEC4 Lesson 7 and Lesson 8
 
+Live views extend the lessons' HTTP and session handling with authenticated streaming responses. SQLAlchemy transaction events publish an opaque invalidation only after commit. SSE generators release database connections while waiting, and clients fetch server-rendered Jinja content through the same role/ownership checks as normal pages. DOM patching preserves forms and generated QR state; delegated handlers also work on newly inserted records. Heartbeats and reconnects recover time-based states and interrupted sessions.
+
+Every role's photo upload uses `request.files`, server validation, normalized image content, SQLAlchemy persistence, and an audit entry. The account is taken from Flask-Login's `current_user`, not a posted user ID. The additive Alembic migration preserves account credentials and existing linked employee photos.
+
 Phone attendance applies the same request lifecycle: a GET to a signed `/verify/<token>` URL renders the employee ID and current attendance without changing records. A CSRF-protected POST to `/api/phone/attendance/<token>` validates the requested Time In or Time Out, locks the employee and QR rows, and commits the server timestamp to MySQL. A signed QR grants only one attendance action for its employee; it does not log the phone into an account. Jinja renders the initial phone card, and same-origin fetch requests refresh its state and the HR attendance roster.
 
 The lecture decks are used as teaching references for the HRMS requested by the user. Their standalone classroom activities are not additional requested deliverables. The project retains the Flask + SQLAlchemy + MySQL stack in the final feature document while applying the lessons' routing, templates, forms, sessions, and CRUD principles.

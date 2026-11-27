@@ -1,0 +1,11 @@
+{% from 'macros.html' import icon, avatar %}
+<div class="id-top-strip"><span>OFFICIAL EMPLOYEE ID</span>{{ icon('shield',23) }}</div>
+    <div class="public-id-body">
+      {{ avatar(employee,'large') }}
+      <h1>{{ employee.name }}</h1><p>{{ employee.position }}</p>
+      <span class="muted-pill">{{ employee.department }}</span>
+      <div class="id-rule"></div><small>EMPLOYEE NUMBER</small>
+      <strong class="employee-number">{{ employee.number }}</strong>
+      <span class="badge active">Active employee</span>
+    </div>
+    <div class="id-bottom-strip">WorkForce · Human Resource Management</div>

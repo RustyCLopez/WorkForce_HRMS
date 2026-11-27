@@ -18,7 +18,7 @@ python -m venv .venv
 
 Press **Ctrl+C** in the server window to stop. If port 5000 is already in use, use `run.py --port 5001` and open port 5001 instead. The application binds to this computer only by default.
 
-The launcher checks the configured database before starting the web server. If it reports that the database is unavailable, start MySQL in XAMPP and launch WorkForce again. If MySQL stops while the app is open, WorkForce displays a database connection message with a retry action and returns HTTP 503. Start MySQL, then choose **Try again**. This preserves your session and records. The same check can be run manually with `.\.venv\Scripts\python.exe -m flask --app app check-db`.
+The launcher checks MySQL connectivity, applies the included Alembic migrations, then checks the application tables before starting the web server. Existing records are preserved; the photo migration adds a nullable account photo and copies any existing linked employee photo. If it reports that the database is unavailable, start MySQL in XAMPP and launch WorkForce again. If MySQL stops while the app is open, WorkForce displays a database connection message with a retry action and returns HTTP 503. Start MySQL, then choose **Try again**. This preserves your session and records. The same check can be run manually with `.\.venv\Scripts\python.exe -m flask --app app check-db`.
 
 ## Run with XAMPP MySQL
 
@@ -59,7 +59,11 @@ The live connection to XAMPP MariaDB 10.4.32 on port 3307 has been verified. Sch
 9. Open Payroll Simulator, adjust inputs, and review the server-calculated preview. Save a draft or finalize it. Finalized payroll blocks overlapping payrolls and attendance changes. A Super Admin can reopen it with a written reason, then HR can recalculate and finalize.
 10. Export employee, leave, attendance, and payroll reports as CSV or PDF. CSV files can be opened in Excel.
 
-The dashboard metrics, department chart, attendance activity, notifications, and attendance roster poll the server every 5 seconds. This is HTTP polling, not a WebSocket connection. Restoring a background tab immediately refreshes these values.
+All authenticated modules use Server-Sent Events (SSE): dashboard, employees, attendance, schedules, leave, payroll, reports, scan history, employee workspace, audit trail, settings, profile, and notifications. A successful SQLAlchemy commit wakes connected browsers immediately. Read-only requests and rolled-back changes do not broadcast. Each browser fetches its current authorized view, preserving URL filters, text/caret position, report dates, open dialogs, unsaved forms, and generated QR codes. New rows retain their edit/approve/upload controls without reloading the page.
+
+Phone attendance and public digital IDs also subscribe to scoped live signals, including photo changes. SSE messages contain opaque revisions, not employee/payroll data; normal authenticated or signed-QR routes enforce visibility. Connections release SQL connections while waiting, revalidate access, and reconnect automatically. Inactive accounts and employee IDs lose access. A 12-second heartbeat updates time-dependent displays; a 5-second recovery refresh runs only while streaming is unavailable. Returning to a background tab reconnects and refreshes the view.
+
+The local launcher runs one threaded Flask process. The commit broker is process-local; a future multi-worker hosting setup needs a shared broker such as Redis. No hosting deployment has been created.
 
 ### Phone testing on your own network
 
@@ -67,7 +71,7 @@ The dashboard metrics, department chart, attendance activity, notifications, and
 2. Stop any existing WorkForce terminal with Ctrl+C, then double-click **START_PHONE.bat**. It checks MySQL, detects the computer's LAN IPv4 address, and uses that address for QR links. Keep the terminal open. This does not deploy the application or change `.env` or firewall rules.
 3. Open `http://127.0.0.1:5000` on the computer and sign in as HR or Super Admin. Open **Attendance → Phone attendance QR**, select the employee, and choose **Generate phone QR**.
 4. Scan the QR with the phone's normal camera and open its link. The phone displays the employee photo/initials, name, employee number, department, position, assigned shift, and recorded Time In / Time Out with their Philippine calendar dates.
-5. Choose the available **Time In** or **Time Out** button. Opening the link alone does not record attendance. The server saves its own timestamp to MySQL; phone-submitted dates, employee IDs, and times cannot override it. A success message and the saved time appear on the phone. The system's attendance roster and dashboard update within the next 5-second refresh.
+5. Choose the available **Time In** or **Time Out** button. Opening the link alone does not record attendance. The server saves its own timestamp to MySQL; phone-submitted dates, employee IDs, and times cannot override it. A success message and the saved time appear on the phone. Connected system screens receive the update through the live connection as soon as the transaction commits.
 6. Generate and scan a fresh QR for the next action. Each code expires after 5 minutes by default and is consumed only after a successful attendance action. A repeated tap cannot turn Time In into Time Out. The original phone can refresh its saved receipt for up to an hour; the consumed QR cannot record another action. Cooldown, shift hours, approved leave, inactive employees, and finalized payroll restrictions also apply to phone attendance.
 
 If Windows asks for Python network access, allow it on your trusted **Private** network. Guest Wi-Fi or client isolation can prevent the phone from reaching the computer. Check that the phone can open the LAN address printed in the terminal. If the computer has multiple network adapters, run `run.py --lan --lan-ip YOUR-WIFI-IP`; `--port 5001` is also supported. Restart phone mode and generate new QR links after changing networks. The ordinary local launchers retain computer-only defaults and show a phone setup hint if a QR points to loopback.
@@ -75,6 +79,12 @@ If Windows asks for Python network access, allow it on your trusted **Private** 
 Equivalent command: `.\.venv\Scripts\python.exe run.py --lan`. For a manually configured LAN run, `QR_BASE_URL` in `.env` and `run.py --host 0.0.0.0` remain supported. An embedded webcam decoder is unnecessary for this flow: the phone camera opens the signed attendance link.
 
 Phone Time In, Time Out, server timestamps, and visibility in the HR roster have been verified against XAMPP MySQL using temporary records in an outer transaction. All test changes were rolled back. A physical phone scan and Wi-Fi/firewall reachability still need confirmation on your devices.
+
+## Your profile photo
+
+Super Admin, HR Admin, and Employee can open **My Profile** from the sidebar or click their account avatar/name at the top. Choose **Update photo**, select a JPG, PNG, or WebP up to 4 MB, review its preview, and save. The server validates the actual image, applies its EXIF orientation, crops it to 240 ? 240, and stores a normalized JPEG rather than the original file or metadata.
+
+The photo appears in the account header and profile. If the account has a linked employee, it also appears in the employee directory, attendance/leave/payroll displays, employee workspace, and digital ID. Super Admin's user-access table shows account photos. Existing open screens update through the live connection. Removing your photo restores initials. The self-service endpoint always changes the signed-in account, regardless of any submitted user ID; HR cannot use the directory photo action to modify an administrator-linked profile.
 
 ## Payroll rules and limits
 
@@ -85,7 +95,7 @@ Phone Time In, Time Out, server timestamps, and visibility in the HR roster have
 - Optional attendance deductions currently apply recorded lateness and undertime from completed shifts. Absence, unpaid leave salary deductions, holidays, rest-day premiums, night differentials, thirteenth-month pay, and annual tax reconciliation require HR-entered adjustments or additional company policy logic. A configurable holiday calendar and leave accrual policy are not included.
 - HR must verify that non-taxable earnings qualify. The app tracks a simplified PHP 90,000 annual benefits exemption against finalized payrolls. It does not classify every statutory exemption or de minimis benefit automatically.
 - Paid leave uses the employee's stored annual allowance, counting scheduled workdays. Pending requests reserve balance. Configure these starting policies to match the employer's applicable leave rules.
-- Employee photos are normalized and stored in the database for this local build. Persistent external object storage and deployment validation remain future work.
+- Account and employee photos are normalized and stored in the database for this local build. Persistent external object storage and deployment validation remain future work.
 
 Official references:
 
@@ -104,7 +114,18 @@ node --check app/static/app.js
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-The integration tests exercise the real Flask request lifecycle with CSRF protection enabled. Each test uses a separate in-memory database. They cover protected screens, role restrictions, employee validation, QR replay/expiry/cooldown, overnight shifts, leave overlap, decimal payroll computations, finalized payroll locks, payslip downloads, reports, and attendance audit history. Basic live MySQL connection, schema, login, page rendering, and transactional CRUD have also passed. Concurrent MySQL workflows, device-scanner, phone, and team acceptance tests are still needed. Automated browser access was unavailable in this session, and native browser inspection was interrupted by ongoing user input, so visual desktop/mobile verification remains part of your local test run. All page routes were checked through Flask's HTTP test client.
+The integration tests exercise the real Flask request lifecycle with CSRF protection enabled. Each test uses a separate in-memory database. They cover protected screens, role restrictions, employee validation, QR replay/expiry/cooldown, overnight shifts, leave overlap, decimal payroll computations, finalized payroll locks, payslip downloads, reports, and attendance audit history. Basic live MySQL connection, schema, login, page rendering, and transactional CRUD have also passed. Additional tests cover all-role photo ownership/validation, image synchronization, live module permissions, commit/rollback invalidations, stream reauthorization, and photo migration data preservation. Node DOM tests verify form/caret/QR preservation, newly added controls, photo previews, and reconnect behavior. An optional real HTTP test uses two isolated browser sessions to verify pushed updates. Concurrent MySQL load, physical scanner/phone, visual desktop/mobile, and team acceptance checks are still needed on your devices. All page routes were checked through Flask's HTTP test client.
+
+Optional UI tests (Node 26 on this development computer; Node is unnecessary to run the HRMS):
+
+```powershell
+npm.cmd ci --ignore-scripts
+npm.cmd run test:ui
+# Optional loopback HTTP transport check; uses a disposable SQLite database.
+$env:WORKFORCE_HTTP_TESTS = '1'
+.\.venv\Scripts\python.exe -m unittest tests.test_realtime_http -v
+Remove-Item Env:WORKFORCE_HTTP_TESTS
+```
 
 ## Project structure
 
@@ -116,6 +137,7 @@ app/
   routes.py         Page routes and authorized API operations
   services.py       QR, shift, payroll, audit, and notification rules
   reports.py        PDF payslips and reports
+  realtime.py       Commit-driven SSE signals and bounded stream connections
   templates/       Jinja layouts, includes, macros, and module screens
   static/          Local CSS, JavaScript, SVG icons, and logo
 migrations/        Alembic / Flask-Migrate initial schema

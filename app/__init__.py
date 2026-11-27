@@ -40,6 +40,8 @@ def create_app(test_config=None):
         QR_EXPIRY_SECONDS=int(os.getenv("QR_EXPIRY_SECONDS", "300")),
         SCAN_COOLDOWN_SECONDS=int(os.getenv("SCAN_COOLDOWN_SECONDS", "60")),
         QR_BASE_URL=os.getenv("QR_BASE_URL", ""),
+        REALTIME_HEARTBEAT_SECONDS=12,
+        REALTIME_STREAM_SECONDS=30,
     )
     if test_config:
         app.config.update(test_config)
@@ -63,6 +65,8 @@ def create_app(test_config=None):
     login_manager.init_app(app)
     migrate.init_app(app, db, render_as_batch=True)
     csrf.init_app(app)
+    from .realtime import ChangeBroker
+    app.extensions["workforce_realtime"] = ChangeBroker()
 
     from .models import User
     from .routes import web
@@ -157,10 +161,11 @@ def create_app(test_config=None):
         click.echo("WorkForce tables created. Use migrations for subsequent schema changes.")
 
     @app.cli.command("check-db")
-    def check_db():
+    @click.option("--connection-only", is_flag=True, help="Check connectivity before applying schema migrations.")
+    def check_db(connection_only):
         """Check the configured database before starting the local application."""
         try:
-            db.session.execute(select(User.id).limit(1)).first()
+            db.session.execute(select(1) if connection_only else select(User.id).limit(1)).first()
         except (OperationalError, InterfaceError, DatabaseTimeoutError) as error:
             db.session.rollback()
             raise click.ClickException(

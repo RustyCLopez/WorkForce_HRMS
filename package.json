@@ -1,0 +1,6 @@
+{
+  "name": "workforce-hrms-ui-checks",
+  "private": true,
+  "scripts": { "test:ui": "node --test tests/live-ui.test.cjs" },
+  "devDependencies": { "jsdom": "31.0.1" }
+}

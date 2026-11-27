@@ -5,6 +5,8 @@ from datetime import datetime, time, timedelta
 from unittest.mock import patch
 
 from flask.testing import FlaskClient
+from flask import has_request_context
+from PIL import Image
 
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeoutError
@@ -425,6 +427,201 @@ class WorkForceTests(unittest.TestCase):
             self.assertEqual(visitor.post(endpoint, json={"action": "Time Out"}, headers={"X-CSRFToken": csrf}).status_code, 422)
             record = db.session.scalar(select(Attendance).where(Attendance.employee_id == self.employee_id))
             self.assertIsNone(record.time_out)
+
+    def upload_profile(self, image_bytes=None, **fields):
+        if image_bytes is None:
+            output = io.BytesIO()
+            Image.new("RGB", (320, 180), "orange").save(output, format="PNG")
+            image_bytes = output.getvalue()
+        return self.client.post("/api/profile/photo", data={"photo": (io.BytesIO(image_bytes), "profile.png"), **fields},
+            headers={"X-CSRFToken": self.csrf()})
+
+    def test_every_role_can_upload_only_its_own_profile_photo(self):
+        for email in ["admin@workforce.com", "hr@workforce.com", "employee@workforce.com"]:
+            self.as_role(email)
+            self.assertEqual(self.client.get("/profile").status_code, 200)
+            own = db.session.scalar(select(User).where(User.email == email))
+            other = db.session.scalar(select(User).where(User.email != email))
+            other_id, old_photo = other.id, other.photo
+            response = self.upload_profile(user_id=str(other_id))
+            self.assertEqual(response.status_code, 200, response.json)
+            db.session.refresh(own)
+            self.assertTrue(own.photo.startswith("data:image/jpeg;base64,"))
+            self.assertEqual(db.session.get(User, other_id).photo, old_photo)
+            self.assertIn(own.photo, self.client.get("/profile").get_data(as_text=True))
+            live = self.client.get("/api/live-view?page=profile")
+            self.assertEqual(live.status_code, 200)
+            self.assertIn(own.photo, live.json["identity_html"])
+            if own.employee:
+                self.assertEqual(own.employee.photo, own.photo)
+                card = self.client.get("/api/id/live/" + own.employee.public_id).json["html"]
+                self.assertIn(own.photo, card)
+                self.assertNotIn(own.email, card)
+            self.assertEqual(self.post("/api/profile/photo/remove").status_code, 200)
+            db.session.refresh(own)
+            self.assertIsNone(own.photo)
+            if own.employee:
+                self.assertIsNone(own.employee.photo)
+
+    def test_profile_photo_validation_preserves_existing_image(self):
+        self.assertEqual(self.upload_profile().status_code, 200)
+        admin = db.session.scalar(select(User).where(User.email == "admin@workforce.com"))
+        original = admin.photo
+        for invalid in [b"<svg onload='alert(1)'></svg>", b"not an image"]:
+            self.assertEqual(self.upload_profile(invalid).status_code, 400)
+        oversized = self.client.post("/api/profile/photo", data=b"x" * (4 * 1024 * 1024 + 1),
+            content_type="application/octet-stream", headers={"X-CSRFToken": self.csrf()})
+        self.assertEqual(oversized.status_code, 413)
+        oversized.close()
+        db.session.refresh(admin)
+        self.assertEqual(admin.photo, original)
+        guest = self.app.test_client()
+        self.assertEqual(guest.get("/profile").status_code, 302)
+        self.assertEqual(guest.post("/api/profile/photo", data={}).status_code, 400)
+
+    def test_hr_cannot_edit_a_super_admins_employee_photo(self):
+        self.employee.user = db.session.scalar(select(User).where(User.email == "admin@workforce.com"))
+        db.session.commit()
+        self.as_role("hr@workforce.com")
+        response = self.client.post(f"/api/employees/{self.employee_id}/photo", data={"photo": (io.BytesIO(b"invalid"), "picture.png")}, headers={"X-CSRFToken": self.csrf()})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.upload_profile().status_code, 200)
+
+    def test_live_views_cover_all_modules_and_enforce_employee_scope(self):
+        for page in ["dashboard", "employees", "attendance", "schedules", "leave", "payroll", "reports", "scan-history", "audit", "settings", "portal", "profile"]:
+            response = self.client.get(f"/api/live-view?page={page}")
+            self.assertEqual(response.status_code, 200, (page, response.get_data(as_text=True)[:200]))
+            self.assertIn("html", response.json)
+            self.assertIn("identity_html", response.json)
+            self.assertIn("csrf_token", response.json)
+        self.assertEqual(self.client.get("/api/live-view?page=../../.env").status_code, 404)
+        filtered = self.client.get("/api/live-view?page=employees&q=Test+Person").json["html"]
+        self.assertIn("Test Person", filtered)
+        self.assertNotIn("Isabella Reyes", filtered)
+        self.as_role("employee@workforce.com")
+        own = db.session.scalar(select(Employee).where(Employee.email == "employee@workforce.com"))
+        for page in ["portal", "attendance", "schedules", "leave", "payroll", "profile"]:
+            response = self.client.get(f"/api/live-view?page={page}")
+            self.assertEqual(response.status_code, 200, page)
+            self.assertNotIn("Test Person", response.json["html"])
+            self.assertNotIn("counts", response.json)
+            self.assertEqual([row["id"] for row in response.json["options"]["employees"]], [own.id])
+            self.assertNotIn("salary", response.json["options"]["employees"][0])
+        for page in ["dashboard", "employees", "reports", "settings", "audit", "scan-history"]:
+            self.assertEqual(self.client.get(f"/api/live-view?page={page}").status_code, 403)
+
+    def test_realtime_broadcasts_only_commits_including_bulk_updates(self):
+        broker = self.app.extensions["workforce_realtime"]
+        original = broker.revision
+        self.employee.position = "Unsaved change"
+        db.session.flush()
+        self.assertEqual(broker.revision, original)
+        db.session.rollback()
+        self.assertEqual(broker.revision, original)
+        self.post("/api/notifications/read")
+        self.assertNotEqual(broker.revision, original)
+        committed = broker.revision
+        db.session.execute(select(User.id)).all()
+        db.session.commit()
+        self.assertEqual(broker.revision, committed)
+
+    def test_realtime_stream_pushes_changes_and_revokes_inactive_sessions(self):
+        guest = self.app.test_client()
+        self.assertEqual(guest.get("/api/events").status_code, 401)
+        response = self.client.get("/api/events", buffered=False)
+        try:
+            self.assertEqual(response.mimetype, "text/event-stream")
+            iterator = iter(response.response)
+            initial = next(iterator).decode()
+            self.assertIn("event: change", initial)
+            self.assertNotIn("admin@workforce.com", initial)
+            self.assertNotIn("Test Person", initial)
+            old_revision = self.app.extensions["workforce_realtime"].revision
+            self.assertEqual(self.upload_profile().status_code, 200)
+            signal = next(iterator).decode()
+            self.assertIn("event: change", signal)
+            self.assertNotIn(old_revision, signal)
+            self.assertIn("data:", signal)
+            admin = db.session.scalar(select(User).where(User.email == "admin@workforce.com"))
+            admin.active = False
+            db.session.commit()
+            self.assertIn("event: access", next(iterator).decode())
+        finally:
+            response.close()
+
+    def test_realtime_wait_does_not_retain_the_request_context(self):
+        response = self.client.get("/api/events", buffered=False)
+        try:
+            iterator = iter(response.response)
+            next(iterator)
+            broker = self.app.extensions["workforce_realtime"]
+            def wait(previous, timeout):
+                self.assertFalse(has_request_context())
+                return previous
+            with patch.object(broker, "wait", side_effect=wait):
+                self.assertIn("event: clock", next(iterator).decode())
+        finally:
+            response.close()
+
+    def test_public_id_and_phone_streams_keep_private_data_protected(self):
+        guest = self.app.test_client()
+        self.assertEqual(guest.get("/api/phone/events/invalid").status_code, 410)
+        public_id = self.employee.public_id
+        response = guest.get("/api/id/events/" + public_id, buffered=False)
+        try:
+            iterator = iter(response.response)
+            self.assertIn("event: change", next(iterator).decode())
+            self.employee.position = "Updated position"
+            db.session.commit()
+            self.assertIn("event: change", next(iterator).decode())
+            card = guest.get("/api/id/live/" + public_id).json["html"]
+            self.assertIn("Updated position", card)
+            self.assertNotIn(self.employee.email, card)
+            self.assertNotIn("salary", card.lower())
+            self.employee.status = "Inactive"
+            db.session.commit()
+            self.assertIn("event: access", next(iterator).decode())
+            self.assertEqual(guest.get("/api/id/live/" + public_id).status_code, 404)
+        finally:
+            response.close()
+
+    def test_phone_live_photo_updates_and_saved_receipt_stream(self):
+        now = datetime(2026, 11, 26, 8, 5)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            phone, csrf, _ = self.phone_card(token)
+            endpoint = f"/api/phone/attendance/{token}"
+            stream = phone.get(f"/api/phone/events/{token}", buffered=False)
+            try:
+                iterator = iter(stream.response)
+                self.assertIn("event: change", next(iterator).decode())
+                image = io.BytesIO()
+                Image.new("RGB", (80, 80), "orange").save(image, format="PNG")
+                response = self.client.post(f"/api/employees/{self.employee_id}/photo", data={"photo": (io.BytesIO(image.getvalue()), "photo.png")}, headers={"X-CSRFToken": self.csrf()})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("event: change", next(iterator).decode())
+                identity = phone.get(endpoint).json["identity_html"]
+                self.assertIn("data:image/jpeg;base64,", identity)
+                self.assertNotIn(self.employee.email, identity)
+                self.assertEqual(phone.post(endpoint, json={"action": "Time In"}, headers={"X-CSRFToken": csrf}).status_code, 200)
+                self.assertIn("event: access", next(iterator).decode())
+            finally:
+                stream.close()
+            receipt_stream = phone.get(f"/api/phone/events/{token}", buffered=False)
+            try:
+                self.assertEqual(receipt_stream.status_code, 200)
+                iterator = iter(receipt_stream.response)
+                next(iterator)
+                self.employee.position = "Updated work title"
+                db.session.commit()
+                self.assertIn("event: change", next(iterator).decode())
+                self.assertIn("Updated work title", phone.get(endpoint).json["identity_html"])
+                self.employee.status = "Inactive"
+                db.session.commit()
+                self.assertIn("event: access", next(iterator).decode())
+                self.assertEqual(phone.get(endpoint).status_code, 410)
+            finally:
+                receipt_stream.close()
 
     def test_payroll_reference_and_non_finite_input(self):
         response = self.post("/api/payroll/preview", self.payroll_data())

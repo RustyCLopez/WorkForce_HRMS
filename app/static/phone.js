@@ -11,6 +11,9 @@
   let refreshing = false;
   let serverOffset = 0;
   let requestVersion = 0;
+  let source = null;
+  let access = true;
+  let refreshQueued = false;
   const timeFormat = new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
   const dateFormat = new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
@@ -54,9 +57,20 @@
       ...(data ? { body: JSON.stringify(data) } : {}),
     });
     const result = await response.json().catch(() => ({ error: "Unable to read the response. Refresh this page and try again." }));
-    if (result.state && version === requestVersion) render(result.state);
+    if (result.state && version === requestVersion) {
+      render(result.state);
+      access = true;
+      if (result.identity_html) {
+        const card = node("public-employee-card");
+        const incoming = card.cloneNode(false);
+        incoming.innerHTML = result.identity_html;
+        morphdom(card, incoming, { childrenOnly: true, onBeforeElUpdated: (from, to) => !from.isEqualNode(to) });
+      }
+    }
     if (!response.ok) {
       if (response.status === 410 && version === requestVersion) {
+        access = false;
+        source?.close();
         render({ ...state, qr_ready: false, can_time_in: false, can_time_out: false, message: result.error });
       }
       throw new Error(result.error || result.message || "Attendance could not be saved. Try again.");
@@ -65,13 +79,17 @@
   }
 
   async function refresh(manual = false) {
-    if (refreshing || sending || document.hidden || (!manual && !state.qr_ready)) return;
+    if (sending || document.hidden || (!manual && !access)) return;
+    if (refreshing) { refreshQueued = true; return; }
     refreshing = true;
     try {
       await request("GET");
       if (manual) message("Attendance is up to date.");
     } catch (error) { message(error.message, true); }
-    finally { refreshing = false; }
+    finally {
+      refreshing = false;
+      if (refreshQueued) { refreshQueued = false; refresh(); }
+    }
   }
 
   form.addEventListener("submit", async event => {
@@ -88,12 +106,26 @@
     finally {
       sending = false;
       render(state);
-      refresh();
+      refresh(true).then(connect);
     }
   });
   node("phone-refresh").addEventListener("click", () => refresh(true));
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(true); });
+  function connect() {
+    if (!access || document.hidden || !("EventSource" in window) || (source && source.readyState !== EventSource.CLOSED)) return;
+    source = new EventSource(panel.dataset.events);
+    source.addEventListener("change", () => refresh());
+    source.addEventListener("clock", () => refresh());
+    source.addEventListener("access", () => { source.close(); refresh(true).then(connect); });
+    source.addEventListener("unavailable", () => message("The database is unavailable. Reconnecting…", true));
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) source?.close();
+    else { refresh(true).then(connect); }
+  });
+  window.addEventListener("pagehide", () => source?.close());
+  window.addEventListener("pageshow", connect);
   render(state);
+  connect();
   setInterval(updateClock, 1000);
-  setInterval(refresh, 5000);
+  setInterval(() => { if (!source || source.readyState !== 1) refresh(); }, 5000);
 })();

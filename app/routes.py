@@ -13,6 +13,7 @@ import qrcode
 import qrcode.image.svg
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_login import current_user, login_required, login_user, logout_user
+from flask_wtf.csrf import generate_csrf
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import or_, select
 from werkzeug.datastructures import MultiDict
@@ -21,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from . import db
 from .forms import EmployeeForm, LeaveForm, LoginForm
 from .models import Attendance, AuditLog, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
+from .realtime import event_stream
 from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, read_date, record_scan, refresh_attendance, shift_for, shift_window, super_required, to_utc
 
 web = Blueprint("web", __name__)
@@ -36,6 +38,7 @@ PAGES = {
     "portal": ("My Workspace", "Your workday, schedule, and essentials."),
     "audit": ("Audit Trail", "See who changed what, when, and why."),
     "settings": ("Settings", "Manage access and configure payroll contribution tables."),
+    "profile": ("My Profile", "Your account, your photo, your workspace."),
 }
 
 
@@ -195,9 +198,13 @@ def dashboard():
 @web.get("/<page>")
 @login_required
 def page(page):
-    if page not in PAGES or page == "dashboard":
+    return render_template("module.html", **module_context(page))
+
+
+def module_context(page):
+    if page not in PAGES:
         abort(404)
-    if not current_user.is_hr and page not in {"portal", "leave", "attendance", "schedules", "payroll"}:
+    if not current_user.is_hr and page not in {"portal", "leave", "attendance", "schedules", "payroll", "profile"}:
         abort(403, "This page is restricted to HR administrators.")
     if page in {"settings", "audit"} and current_user.role != "super_admin":
         abort(403, "Only a Super Admin can access this page.")
@@ -210,7 +217,9 @@ def page(page):
         shifts=db.session.scalars(select(Shift).order_by(Shift.start)).all(), q=q, department=department,
         departments=sorted({e.department for e in employees}), selected_date=selected_date,
         status_filter=status, employee_form=EmployeeForm(), leave_form=LeaveForm())
-    if page == "employees":
+    if page == "dashboard":
+        context.update(dashboard_data())
+    elif page == "employees":
         context["filtered_employees"] = [e for e in employees if (not q or q.lower() in f"{e.name} {e.number} {e.email} {e.position}".lower()) and (not department or department == e.department) and (not status or e.status == status)]
     elif page == "attendance":
         context.update(attendance_context(selected_date, q, status))
@@ -245,20 +254,52 @@ def page(page):
     elif page == "settings":
         context["users"] = db.session.scalars(select(User).order_by(User.name)).all()
         context["rates_json"] = json.dumps(payroll_rates(), indent=2)
-    return render_template("module.html", **context)
+    return context
 
 
 @web.get("/api/snapshot")
 @login_required
 def snapshot():
+    return jsonify(snapshot_data())
+
+
+def snapshot_data(summary=None):
     notifications = db.session.scalars(select(Notification).where(Notification.user_id == current_user.id).order_by(Notification.id.desc()).limit(12)).all()
     result = {"notifications": [{"id": n.id, "title": n.title, "message": n.message, "read": n.read, "time": local_time(n.created_at)} for n in notifications],
               "unread": db.session.query(Notification).filter_by(user_id=current_user.id, read=False).count(), "updated_at": local_time(utcnow(), "%I:%M:%S %p")}
     if current_user.is_hr:
-        data = dashboard_data()
+        data = summary if summary and "counts" in summary else dashboard_data()
         result["counts"] = data["counts"]
         result["departments"] = list(data["departments"].items())
         result["scans"] = [{"name": s.employee.name if s.employee else "Unknown QR", "outcome": s.outcome, "time": local_time(s.created_at)} for s in data["recent_scans"]]
+    return result
+
+
+@web.get("/api/events")
+@login_required
+def live_events():
+    user_id = current_user.id
+    return event_stream(lambda: bool(db.session.scalar(select(User.active).where(User.id == user_id))))
+
+
+@web.get("/api/live-view")
+@login_required
+def live_view():
+    page_name = request.args.get("page", "dashboard")
+    context = module_context(page_name)
+    content_template = "partials/dashboard_content.html" if page_name == "dashboard" else f"modules/{page_name}.html"
+    result = snapshot_data(context)
+    result.update(
+        html=render_template("partials/live_content.html", content_template=content_template, **context),
+        identity_html=render_template("partials/user_identity.html"),
+        role=current_user.role,
+        csrf_token=generate_csrf(),
+        options={
+            "employees": [{"id": e.id, "label": f"{e.name} · {e.number}", **({"salary": float(e.salary)} if current_user.is_hr else {})}
+                          for e in context["employees"] if e.status == "Active"],
+            "shifts": [{"id": shift.id, "label": f"{shift.name} · {shift.start:%H:%M} – {shift.end:%H:%M}"} for shift in context["shifts"]],
+        },
+    )
     return jsonify(result)
 
 
@@ -354,7 +395,17 @@ def deactivate_employee(employee_id):
 @hr_required
 def employee_photo(employee_id):
     employee = db.get_or_404(Employee, employee_id)
-    upload = request.files.get("photo")
+    if employee.user and employee.user.role != "employee" and current_user.role != "super_admin":
+        abort(403, "Only a Super Admin may update a photo linked to an administrator account.")
+    employee.photo = normalized_photo(request.files.get("photo"))
+    if employee.user:
+        employee.user.photo = employee.photo
+    audit("Employee photo updated", f"Employee {employee.number}")
+    db.session.commit()
+    return jsonify(message="Employee photo updated.")
+
+
+def normalized_photo(upload):
     if not upload:
         abort(400, "Choose a PNG, JPG, or WebP photo.")
     try:
@@ -366,10 +417,29 @@ def employee_photo(employee_id):
             image.save(output, format="JPEG", quality=85)
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         abort(400, "That file is not a supported image.")
-    employee.photo = "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode()
-    audit("Employee photo updated", f"Employee {employee.number}")
+    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode()
+
+
+@web.post("/api/profile/photo")
+@login_required
+def own_profile_photo():
+    current_user.photo = normalized_photo(request.files.get("photo"))
+    if current_user.employee:
+        current_user.employee.photo = current_user.photo
+    audit("Profile photo updated", f"User {current_user.id}", after={"has_photo": True})
     db.session.commit()
-    return jsonify(message="Employee photo updated.")
+    return jsonify(message="Your profile photo has been updated.")
+
+
+@web.post("/api/profile/photo/remove")
+@login_required
+def remove_profile_photo():
+    current_user.photo = None
+    if current_user.employee:
+        current_user.employee.photo = None
+    audit("Profile photo removed", f"User {current_user.id}", after={"has_photo": False})
+    db.session.commit()
+    return jsonify(message="Your profile photo has been removed.")
 
 
 @web.post("/api/qr/<int:employee_id>")
@@ -419,15 +489,34 @@ def verify_qr(token):
         token=token, outcome=outcome, detail=detail, attendance_qr=True, attendance_state=state), 200 if visible else 410
 
 
-def phone_qr_context(token):
+def phone_qr_context(token, receipt=None):
     employee, qr, outcome, detail = inspect_qr(token)
-    receipt = session.get("phone_qr_receipt", {})
+    if receipt is None:
+        receipt = session.get("phone_qr_receipt", {})
     # A receipt only permits this browser to view its saved result. It never
     # authorizes another attendance action or bypasses deactivation/revocation.
     can_view_receipt = bool(employee and qr and employee.status == "Active" and not qr.revoked
         and outcome in {"Duplicate", "Expired"} and isinstance(receipt, dict)
         and receipt.get("digest") == qr.digest and receipt.get("until", "") > utcnow().isoformat())
     return employee, qr, outcome, detail, can_view_receipt
+
+
+@web.get("/api/phone/events/<token>")
+def phone_events(token):
+    employee, qr, outcome, detail, receipt = phone_qr_context(token)
+    if outcome and not receipt:
+        return jsonify(error=detail), 410
+    saved_receipt = session.get("phone_qr_receipt", {})
+
+    def permitted():
+        employee, qr, outcome, detail, receipt = phone_qr_context(token, saved_receipt)
+        return not outcome or receipt
+
+    return event_stream(permitted)
+
+
+def phone_identity(employee):
+    return render_template("partials/employee_card.html", employee=employee)
 
 
 @web.route("/api/phone/attendance/<token>", methods=["GET", "POST"])
@@ -444,13 +533,14 @@ def phone_attendance(token):
             session["phone_qr_receipt"] = {"digest": qr.digest, "until": (utcnow() + timedelta(hours=1)).isoformat()}
         employee, qr, outcome, detail, receipt = phone_qr_context(token)
         if not outcome or receipt:
+            result["identity_html"] = phone_identity(employee)
             result["state"] = phone_attendance_state(employee, qr_ready=not outcome,
                 message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None)
         return jsonify(result), 200 if result["success"] else 422
     employee, qr, outcome, detail, receipt = phone_qr_context(token)
     if outcome and not receipt:
         return jsonify(error=detail, outcome=outcome, qr_ready=False), 410
-    return jsonify(state=phone_attendance_state(employee, qr_ready=not outcome,
+    return jsonify(identity_html=phone_identity(employee), state=phone_attendance_state(employee, qr_ready=not outcome,
         message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None))
 
 
@@ -460,6 +550,22 @@ def digital_id(public_id):
     if not employee:
         abort(404)
     return render_template("digital_id.html", employee=employee, attendance_qr=False)
+
+
+@web.get("/api/id/live/<public_id>")
+def live_id(public_id):
+    employee = db.session.scalar(select(Employee).where(Employee.public_id == public_id, Employee.status == "Active"))
+    if not employee:
+        abort(404)
+    return jsonify(html=phone_identity(employee))
+
+
+@web.get("/api/id/events/<public_id>")
+def id_events(public_id):
+    employee_id = db.session.scalar(select(Employee.id).where(Employee.public_id == public_id, Employee.status == "Active"))
+    if not employee_id:
+        abort(404)
+    return event_stream(lambda: db.session.scalar(select(Employee.status).where(Employee.id == employee_id)) == "Active")
 
 
 @web.post("/api/attendance/override")

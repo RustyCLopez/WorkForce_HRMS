@@ -1,0 +1,2 @@
+{% from 'macros.html' import user_avatar %}
+{{ user_avatar(current_user) }}<div><strong>{{ current_user.name }}</strong><small>{{ current_user.role|replace('_',' ')|title }}</small></div>

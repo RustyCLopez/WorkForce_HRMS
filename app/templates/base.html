@@ -7,9 +7,11 @@
   <title>{{ title|default('Welcome') }} · WorkForce</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='vendor/morphdom-2.7.8.min.js') }}" defer></script>
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='live.js') }}" defer></script>
 </head>
-<body data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
+<body data-role="{{ current_user.role if not database_unavailable and not rendering_error and current_user.is_authenticated else '' }}" data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
 {% block layout %}
 <a class="skip-link" href="#main">Skip to content</a>
 <aside class="sidebar" id="sidebar">
@@ -32,6 +34,8 @@
     <p class="nav-label">MY WORKSPACE</p>
     {% for slug,label,glyph in [('portal','My Overview','grid'),('attendance','My Attendance','clock'),('schedules','My Schedule','calendar'),('leave','My Leave','leaf'),('payroll','My Payslips','wallet')] %}<a class="nav-item {{ 'selected' if page==slug }}" href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
   {% endif %}
+    <p class="nav-label">MY ACCOUNT</p>
+    <a class="nav-item {{ 'selected' if page=='profile' }}" href="{{ url_for('web.page',page='profile') }}">{{ icon('id') }}<span>My Profile</span></a>
   </nav>
   <div class="sidebar-bottom"><div class="local-note">{{ icon('shield',18) }}<div>WorkForce HRMS<small>Your people, connected</small></div></div><div class="sidebar-footer"><span class="online-dot"></span>WorkForce v1.0<span>© {{ today.year }}</span></div></div>
 </aside>
@@ -39,18 +43,21 @@
   <header class="topbar">
     <button class="icon-button mobile-menu" id="menu-toggle" aria-label="Toggle navigation">{{ icon('menu') }}</button>
     <div class="breadcrumb">Workspace {{ icon('chevron',13) }} <span>{{ title }}</span></div>
-    <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} {{ today.strftime('%d %b %Y') }}</span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><div class="top-user"><span class="avatar tone-0">{{ current_user.name[0] }}{{ current_user.name.split()[-1][0] }}</span><div><strong>{{ current_user.name }}</strong><small>{{ current_user.role|replace('_',' ')|title }}</small></div></div><form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
+    <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} {{ today.strftime('%d %b %Y') }}</span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><a class="top-user" id="account-identity" href="{{ url_for('web.page',page='profile') }}" aria-label="Open your profile">{% include 'partials/user_identity.html' %}</a><form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
     <section class="notification-panel" id="notification-panel" hidden><div class="panel-heading"><h3>Notifications</h3><button class="text-button" id="mark-read">Mark all read</button></div><div id="notification-list"></div></section>
   </header>
   <main id="main">
     {% include 'flashes.html' %}
     <div class="page-heading"><div><div class="eyebrow">YOUR PEOPLE, IN FOCUS</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="page-actions">{% block actions %}{% endblock %}</div></div>
-    {% block content %}{% endblock %}
-    <footer class="main-footer"><span>Made for better workdays.</span><span class="live-status"><span class="online-dot"></span><span id="live-label">Live updates every 5 seconds</span></span></footer>
+    <div id="live-content">{% block content %}{% endblock %}</div>
+    <footer class="main-footer"><span>Made for better workdays.</span><span class="live-status"><span class="online-dot"></span><span id="live-label">Connecting live updates…</span></span></footer>
   </main>
 </div>
 {% endblock %}
 <div class="toast" id="toast" role="status" hidden></div>
 <dialog id="confirm-dialog"><div class="dialog-heading"><h2 id="confirm-title">Confirm action</h2></div><p id="confirm-message"></p><div class="dialog-actions"><button class="button secondary" data-close>Cancel</button><button class="button" id="confirm-accept">Confirm</button></div></dialog>
+{% if not database_unavailable and not rendering_error and current_user.is_authenticated %}
+<dialog id="profile-photo-dialog"><form data-upload-form action="{{ url_for('web.own_profile_photo') }}" enctype="multipart/form-data"><div class="dialog-heading"><h2>Update your profile photo</h2><button type="button" class="icon-button" data-close aria-label="Close">{{ icon('close') }}</button></div><div class="profile-preview"><img id="profile-photo-preview" alt="Selected profile photo" hidden><span id="profile-preview-hint">Choose a photo to preview it here.</span></div><div class="field"><label for="profile-photo-file">Your photo</label><input id="profile-photo-file" type="file" name="photo" accept="image/png,image/jpeg,image/webp" required></div><p class="form-hint">JPG, PNG, or WebP. Maximum 4 MB. Your photo will also appear on your linked employee ID.</p><div class="dialog-actions"><button type="button" class="button secondary" data-close>Cancel</button><button class="button">Save photo</button></div></form></dialog>
+{% endif %}
 {% block dialogs %}{% endblock %}
 </body></html>
