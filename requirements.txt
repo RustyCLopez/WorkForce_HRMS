@@ -6,6 +6,7 @@ PyMySQL>=1.1,<2
 python-dotenv>=1.2,<2
 qrcode>=8.2,<9
 reportlab>=4.4,<5
+Pillow>=12,<14
 cryptography>=46,<49
 Flask-WTF>=1.2,<2
 email-validator>=2.3,<3
