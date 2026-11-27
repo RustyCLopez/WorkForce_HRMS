@@ -1,4 +1,4 @@
-{% extends 'base.html' %}{% from 'macros.html' import icon, avatar, badge, empty, field, user_avatar %}
+{% extends 'base.html' %}{% from 'macros.html' import icon, avatar, badge, empty, field, user_avatar, role_label %}
 {% block actions %}
 {% if page=='employees' %}<button class="button" data-open="employee-dialog" id="add-employee">{{ icon('plus',18) }} Add employee</button>
 {% elif page=='attendance' and current_user.is_hr %}<button class="button secondary" data-open="override-dialog">{{ icon('edit',16) }} HR adjustment</button><button class="button secondary" data-open="scanner-dialog">{{ icon('qr',18) }} USB scanner</button><button class="button" data-open="qr-dialog" id="open-phone-qr">{{ icon('qr',18) }} Phone attendance QR</button>
@@ -7,11 +7,15 @@
 {% elif page=='payroll' and current_user.is_hr %}<button class="button" data-open="payroll-dialog">{{ icon('wallet',18) }} Payroll simulator</button>
 {% elif page=='settings' %}<button class="button" data-open="user-dialog">{{ icon('plus',18) }} Add administrator</button>
 {% endif %}
+
 {% endblock %}
 {% block content %}
 {% include 'modules/' + page + '.html' %}
 {% endblock %}
 {% block dialogs %}
+{% if page=='payroll' and current_user.role=='super_admin' %}
+<dialog id="reopen-payroll-dialog" aria-labelledby="reopen-payroll-title"><form id="reopen-payroll-form" data-api-form><div class="dialog-heading"><div><span class="eyebrow">CONTROLLED REPROCESSING</span><h2 id="reopen-payroll-title">Reopen payroll</h2></div><button type="button" class="icon-button" data-close aria-label="Close">{{ icon('close') }}</button></div><p class="form-hint">This returns the finalized payroll to Draft. The reason will be kept in the audit trail.</p><div class="field"><label for="reopen-payroll-reason">Reason for reopening</label><textarea id="reopen-payroll-reason" name="reason" required minlength="10" maxlength="1000" placeholder="Explain what needs to be corrected before recalculating payroll."></textarea></div><div class="dialog-actions"><button type="button" class="button secondary" data-close>Cancel</button><button class="button">Reopen payroll</button></div></form></dialog>
+{% endif %}
 {% if current_user.is_hr and page in ['employees','attendance'] %}
 <dialog id="qr-dialog"><div class="dialog-heading"><h2>Employee attendance QR</h2><button class="icon-button" data-close aria-label="Close">{{ icon('close') }}</button></div>{% if page=='attendance' %}<form id="phone-qr-form"><div class="field"><label for="qr-employee">Employee</label><select id="qr-employee" required><option value="">Choose an employee</option>{% for e in employees if e.status=='Active' %}<option value="{{ e.id }}">{{ e.name }} · {{ e.number }}</option>{% endfor %}</select></div><button class="button full-button">Generate phone QR</button></form>{% endif %}<div id="qr-content" class="qr-content"></div><div class="dialog-actions"><button class="button secondary" id="qr-refresh" {% if page=='attendance' %}disabled{% endif %}>{{ icon('qr',16) }} Refresh QR</button><button class="button" data-close>Done</button></div></dialog>
 {% endif %}

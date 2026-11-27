@@ -85,6 +85,31 @@ class WorkForceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:500])
         self.assertEqual(self.client.get("/not-a-module").status_code, 404)
 
+    def test_workspace_navigation_shortcuts_and_titles_match_each_role(self):
+        for email, role in [("admin@workforce.com", "super_admin"), ("hr@workforce.com", "hr_admin"), ("employee@workforce.com", "employee")]:
+            with self.subTest(role=role):
+                self.as_role(email)
+                path = "/portal" if role == "employee" else "/dashboard"
+                html = self.client.get(path).get_data(as_text=True)
+                nav = re.search(r'<aside.*?</aside>', html, re.S).group(0)
+                self.assertIn('href="/profile"', nav)
+                self.assertEqual('href="/settings"' in nav, role == "super_admin")
+                self.assertEqual('href="/audit"' in nav, role == "super_admin")
+                self.assertIn("workspace.css", html)
+                self.assertIn("workspace.js", html)
+                if role == "employee":
+                    self.assertIn('aria-label="Employee shortcuts"', html)
+                    self.assertIn("Your attendance", html)
+                    self.assertNotIn("Test Person", html)
+                    for page, title in [("attendance", "My Attendance"), ("schedules", "My Schedule"), ("leave", "My Leave"), ("payroll", "My Payslips")]:
+                        response = self.client.get('/' + page)
+                        self.assertIn(f"<h1>{title}</h1>", response.get_data(as_text=True))
+                elif role == "hr_admin":
+                    self.assertIn("Plan team schedules", html)
+                    self.assertNotIn("Manage user access", html)
+                else:
+                    self.assertIn("Manage user access", html)
+
     def test_csrf_and_logged_out_api_protection(self):
         self.assertEqual(self.client.post("/api/employees", json={}).status_code, 400)
         outsider = self.app.test_client()

@@ -1,7 +1,7 @@
 <div class="profile-grid">
   <section class="card profile-photo-card">
     {{ user_avatar(current_user,'large') }}
-    <h2>{{ current_user.name }}</h2><span class="muted-pill">{{ current_user.role|replace('_',' ')|title }}</span>
+    <h2>{{ current_user.name }}</h2><span class="muted-pill">{{ role_label(current_user.role) }}</span>
     <p>Add a photo so your team can recognize you.</p>
     <button class="button" data-open="profile-photo-dialog">{{ icon('edit',17) }} Update photo</button>
     {% if current_user.avatar_photo %}<button class="text-button" data-api-action="{{ url_for('web.remove_profile_photo') }}" data-confirm="Remove your profile photo? You can upload another one any time.">Remove photo</button>{% endif %}
@@ -9,7 +9,7 @@
   </section>
   <section class="card profile-details">
     <h2>Account details</h2><p>Your profile photo is available in your workspace and linked employee ID.</p>
-    <dl><div><dt>Full name</dt><dd>{{ current_user.name }}</dd></div><div><dt>Email address</dt><dd>{{ current_user.email }}</dd></div><div><dt>Account role</dt><dd>{{ current_user.role|replace('_',' ')|title }}</dd></div>
+    <dl><div><dt>Full name</dt><dd>{{ current_user.name }}</dd></div><div><dt>Email address</dt><dd>{{ current_user.email }}</dd></div><div><dt>Account role</dt><dd>{{ role_label(current_user.role) }}</dd></div>
     {% if current_user.employee %}<div><dt>Employee number</dt><dd>{{ current_user.employee.number }}</dd></div><div><dt>Department</dt><dd>{{ current_user.employee.department }}</dd></div><div><dt>Position</dt><dd>{{ current_user.employee.position }}</dd></div>{% endif %}</dl>
   </section>
 </div>

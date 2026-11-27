@@ -1,1 +1,47 @@
-{% if employee %}<div class="portal-grid"><section class="card personal-id"><div class="id-brand"><img src="{{ url_for('static',filename='logo.svg') }}" width="28" height="28" alt=""> WorkForce <span>EMPLOYEE ID</span></div><div class="personal-id-body">{{ avatar(employee,'large') }}<h2>{{ employee.name }}</h2><p>{{ employee.position }}</p><span class="muted-pill">{{ employee.department }}</span><strong class="employee-number">{{ employee.number }}</strong><div class="id-rule"></div><div id="personal-qr" data-live-preserve class="personal-qr"><button class="button" data-personal-qr="{{ employee.id }}">{{ icon('qr',18) }} Generate attendance QR</button></div><small id="personal-qr-expiry">Generate a fresh QR before each attendance action.</small></div><a class="text-link" href="{{ url_for('web.digital_id',public_id=employee.public_id) }}">Open digital employee ID {{ icon('id',17) }}</a></section><div><section class="welcome-banner portal-welcome"><div><span class="welcome-date">YOUR WORKDAY AT A GLANCE</span><h2>Hi, {{ employee.name.split()[0] }} <span class="wave">✦</span></h2><p>Everything you need for a good day at work.</p></div>{{ icon('sun',64) }}</section><div class="portal-stats"><article class="card"><span class="kpi-icon orange">{{ icon('calendar') }}</span><h3>Today's shift</h3><strong>{{ personal_shift.name if personal_shift else 'Not assigned' }}</strong><p>{% if personal_shift %}{{ personal_shift.start.strftime('%I:%M %p') }} – {{ personal_shift.end.strftime('%I:%M %p') }}{% endif %}</p></article><article class="card"><span class="kpi-icon purple">{{ icon('leaf') }}</span><h3>Annual leave balance</h3><strong>{{ leave_balance }} <small>days</small></strong><p>Approved paid leave deducted</p></article></div><section class="card personal-payslips"><div class="card-heading"><h2>Recent Payslips</h2>{{ icon('wallet',20) }}</div>{% for p in personal_payrolls %}<div class="payslip-row"><div><strong>{{ p.ends_on.strftime('%B %Y') }}</strong><small>{{ p.starts_on.strftime('%d %b') }} – {{ p.ends_on.strftime('%d %b') }}</small></div><strong>{{ p.figures.net|money }}</strong><a class="icon-button" href="{{ url_for('web.payslip',payroll_id=p.id) }}" aria-label="Download payslip">{{ icon('download',19) }}</a></div>{% else %}{{ empty('Your payslips will appear after HR finalizes payroll.') }}{% endfor %}</section></div></div><section class="card"><div class="card-heading"><div><h2>My Recent Attendance</h2><p>Your last seven recorded shifts.</p></div><a class="text-link" href="{{ url_for('web.page',page='attendance') }}">View history {{ icon('chevron',14) }}</a></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Shift</th><th>Time In</th><th>Time Out</th><th>Status</th></tr></thead><tbody>{% for r in personal_records %}<tr><td>{{ r.shift_date.strftime('%d %b %Y') }}</td><td>{{ r.shift.name }}</td><td>{{ r.time_in|localtime }}</td><td>{{ r.time_out|localtime }}</td><td>{{ badge(r.status) }}</td></tr>{% else %}<tr><td colspan="5">{{ empty('No attendance entries yet.') }}</td></tr>{% endfor %}</tbody></table></div></section>{% else %}<section class="card">{{ empty('Your account is not linked to an employee record. Ask your Super Admin to check your profile.') }}</section>{% endif %}
+{% if employee %}
+<section class="welcome-banner portal-welcome">
+  <div><span class="welcome-date">YOUR WORKDAY AT A GLANCE</span><h2>Hi, {{ employee.name.split()[0] }} <span class="wave">&#10022;</span></h2><p>Your schedule, attendance, and payslips. All right here.</p></div>{{ icon('sun',58) }}
+</section>
+<nav class="quick-actions" aria-label="Employee shortcuts">
+  {% for slug,label,glyph,note in [('attendance','My attendance','clock','Check your recorded work hours'),('leave','Request time off','leaf','Manage your leave requests'),('payroll','My payslips','wallet','View finalized payslips')] %}
+  <a class="quick-action" href="{{ url_for('web.page',page=slug) }}"><span class="kpi-icon {{ 'purple' if slug=='leave' else 'orange' }}">{{ icon(glyph,20) }}</span><div><strong>{{ label }}</strong><small>{{ note }}</small></div></a>
+  {% endfor %}
+</nav>
+<div class="portal-grid">
+  <section class="card personal-id">
+    <div class="id-brand"><img src="{{ url_for('static',filename='logo.svg') }}" width="28" height="28" alt=""> WorkForce <span>EMPLOYEE ID</span></div>
+    <div class="personal-id-body">
+      {{ avatar(employee,'large') }}<h2>{{ employee.name }}</h2><p>{{ employee.position }}</p>
+      <span class="muted-pill">{{ employee.department }}</span><strong class="employee-number">{{ employee.number }}</strong>
+      <div class="id-rule"></div>
+      <div id="personal-qr" data-live-preserve class="personal-qr"><button class="button" data-personal-qr="{{ employee.id }}">{{ icon('qr',18) }} Generate attendance QR</button></div>
+      <small id="personal-qr-expiry">Scan with your phone camera to open Time In / Time Out. Generate a fresh QR for each action.</small>
+    </div>
+    <a class="text-link" href="{{ url_for('web.digital_id',public_id=employee.public_id) }}">{{ icon('id',17) }} Open digital employee ID</a>
+  </section>
+  <div class="portal-main">
+    <section class="card workday-summary">
+      <div class="workday-heading"><h2>Your attendance</h2><span class="badge {{ 'present' if personal_attendance.status in ['On duty','Shift completed'] else 'pending' }}">{{ personal_attendance.status }}</span></div>
+      <p>{{ personal_attendance.shift_name }} &middot; {{ personal_attendance.date_label }}<br>{{ personal_attendance.shift_window_label }}</p>
+      <div class="workday-times"><div><span>Time In</span><strong>{{ personal_attendance.time_in_label }}</strong></div><div><span>Time Out</span><strong>{{ personal_attendance.time_out_label }}</strong></div></div>
+      <p>{{ personal_attendance.message }}</p>
+      {% if personal_attendance.status=='Shift completed' %}<a class="text-link" href="{{ url_for('web.page',page='attendance') }}">View attendance history</a>
+      {% else %}<a class="button workday-qr" href="#personal-qr" data-personal-qr="{{ employee.id }}">{{ icon('qr',17) }} Generate attendance QR</a>{% endif %}
+    </section>
+    <div class="portal-stats">
+      <article class="card"><span class="kpi-icon orange">{{ icon('calendar') }}</span><h3>Today's shift</h3><strong>{{ personal_shift.name if personal_shift else 'Not assigned' }}</strong><p>{% if personal_shift %}{{ personal_shift.start.strftime('%I:%M %p') }} &ndash; {{ personal_shift.end.strftime('%I:%M %p') }}{% else %}Ask HR to assign your schedule.{% endif %}</p></article>
+      <article class="card"><span class="kpi-icon purple">{{ icon('leaf') }}</span><h3>Annual leave balance</h3><strong>{{ leave_balance }} <small>days</small></strong><p>Approved paid leave deducted</p></article>
+    </div>
+    <section class="card personal-payslips"><div class="card-heading"><h2>Recent payslips</h2>{{ icon('wallet',20) }}</div>
+      {% for p in personal_payrolls %}<div class="payslip-row"><div><strong>{{ p.ends_on.strftime('%B %Y') }}</strong><small>{{ p.starts_on.strftime('%d %b') }} &ndash; {{ p.ends_on.strftime('%d %b') }}</small></div><strong>{{ p.figures.net|money }}</strong><a class="icon-button" href="{{ url_for('web.payslip',payroll_id=p.id) }}" aria-label="Download payslip for {{ p.ends_on.strftime('%B %Y') }}">{{ icon('download',19) }}</a></div>
+      {% else %}{{ empty('Your payslips will appear after HR finalizes payroll.') }}{% endfor %}
+    </section>
+  </div>
+</div>
+<section class="card"><div class="card-heading"><div><h2>My recent attendance</h2><p>Your last seven recorded shifts.</p></div><a class="text-link" href="{{ url_for('web.page',page='attendance') }}">View history {{ icon('chevron',14) }}</a></div>
+  <div class="table-scroll"><table><thead><tr><th>Date</th><th>Shift</th><th>Time In</th><th>Time Out</th><th>Status</th></tr></thead><tbody>
+    {% for r in personal_records %}<tr><td>{{ r.shift_date.strftime('%d %b %Y') }}</td><td>{{ r.shift.name }}</td><td>{{ r.time_in|localtime }}</td><td>{{ r.time_out|localtime }}</td><td>{{ badge(r.status) }}</td></tr>
+    {% else %}<tr><td colspan="5">{{ empty('No attendance entries yet. Generate your QR to record your first shift.') }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% else %}<section class="card">{{ empty('Your account is not linked to an employee record. Ask your Super Admin to check your profile.') }}</section>{% endif %}

@@ -5,6 +5,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 let csrf = $('meta[name="csrf-token"]')?.content;
 let toastTimer;
 let qrTimer;
+const dialogOpeners = new WeakMap();
 
 function on(type, selector, handler) {
   document.addEventListener(type, event => {
@@ -48,7 +49,13 @@ function make(tag, className, content) {
 
 function openDialog(id) {
   const dialog = document.getElementById(id);
-  if (!dialog) return;
+  if (!dialog || dialog.open) return;
+  dialogOpeners.set(dialog, document.activeElement);
+  for (const toggle of dialog.querySelectorAll("[data-password-toggle]")) {
+    const input = document.getElementById(toggle.dataset.passwordToggle);
+    input.type = "password"; toggle.textContent = "Show";
+    toggle.setAttribute("aria-label", "Show password"); toggle.setAttribute("aria-pressed", "false");
+  }
   dialog.showModal();
   if (id === "payroll-dialog") schedulePayrollPreview();
   if (id === "scanner-dialog") setTimeout(() => $("#scan-token")?.focus(), 100);
@@ -74,37 +81,68 @@ function confirmAction(message, title = "Confirm action") {
 on("click", "[data-open]", (event, button) => openDialog(button.dataset.open));
 on("click", "[data-close]", (event, button) => button.closest("dialog").close("cancel"));
 on("click", "[data-dismiss]", (event, button) => button.closest(".flash").remove());
-$("#menu-toggle")?.addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+document.addEventListener("close", event => {
+  const opener = dialogOpeners.get(event.target);
+  if (opener?.isConnected) opener.focus();
+}, true);
 document.addEventListener("click", event => {
-  if (!event.target.closest("#sidebar, #menu-toggle")) $("#sidebar")?.classList.remove("open");
   if (!event.target.closest("#notification-panel, #notification-toggle")) {
     if ($("#notification-panel")) $("#notification-panel").hidden = true;
     $("#notification-toggle")?.setAttribute("aria-expanded", "false");
   }
 });
 
+function formFeedback(form, message) {
+  let note = $(".form-feedback", form);
+  if (!note) {
+    note = make("p", "form-feedback");
+    note.setAttribute("role", "alert");
+    note.tabIndex = -1;
+    const heading = $(".dialog-heading", form);
+    if (heading) heading.after(note); else form.prepend(note);
+  }
+  note.textContent = message;
+  note.focus();
+}
+
+function formBusy(form, busy) {
+  if (busy && form.getAttribute("aria-busy") === "true") return false;
+  form.toggleAttribute("data-submitting", busy);
+  if (busy) {
+    form.setAttribute("aria-busy", "true");
+    $(".form-feedback", form)?.remove();
+  } else form.removeAttribute("aria-busy");
+  for (const button of form.querySelectorAll('button:not([type="button"])')) {
+    button.disabled = busy;
+    if (busy) button.setAttribute("aria-busy", "true"); else button.removeAttribute("aria-busy");
+  }
+  return true;
+}
+
 on("submit", "[data-api-form]", async (event, form) => {
   event.preventDefault();
-  const submit = $('button:not([type="button"])', form);
-  if (submit) submit.disabled = true;
+  if (!formBusy(form, true)) return;
   try {
     const result = await api(form.action, formData(form));
     form.closest("dialog")?.close();
+    form.reset();
     form?.removeAttribute("data-live-dirty");
     toast(result.message);
     await refreshSnapshot();
-  } catch (error) { toast(error.message, true); }
-  finally { if (submit) submit.disabled = false; }
+  } catch (error) { formFeedback(form, error.message); toast(error.message, true); }
+  finally { formBusy(form, false); }
 });
 
 on("click", "[data-api-action]", async (event, button) => {
-  if (button.dataset.confirm && !await confirmAction(button.dataset.confirm)) return;
   button.disabled = true;
   try {
+    if (button.dataset.confirm && !await confirmAction(button.dataset.confirm)) return;
+    button.setAttribute("aria-busy", "true");
     const result = await api(button.dataset.apiAction, JSON.parse(button.dataset.json || "{}"));
     toast(result.message);
     await refreshSnapshot();
-  } catch (error) { toast(error.message, true); button.disabled = false; }
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; button.removeAttribute("aria-busy"); }
 });
 
 const employeeForm = $("#employee-form");
@@ -217,10 +255,10 @@ on("click", "[data-photo]", (event, button) => {
 });
 on("submit", "[data-upload-form]", async (event, form) => {
   event.preventDefault();
-  const submit = $('button:not([type="button"])', form); submit.disabled = true;
+  if (!formBusy(form, true)) return;
   try { const result = await api(form.action, new FormData(form), { upload: true }); form.closest("dialog")?.close(); toast(result.message); await refreshSnapshot(); }
-  catch (error) { toast(error.message, true); }
-  finally { submit.disabled = false; }
+  catch (error) { formFeedback(form, error.message); toast(error.message, true); }
+  finally { formBusy(form, false); }
 });
 
 $("#scan-form")?.addEventListener("submit", async event => {
@@ -250,6 +288,7 @@ function schedulePayrollPreview() {
   previewTimer = setTimeout(previewPayroll, 300);
 }
 async function previewPayroll() {
+  if (payrollForm?.getAttribute("aria-busy") === "true") return;
   if (!payrollForm?.checkValidity()) return;
   const requestId = ++previewRequest;
   $("#save-payroll").disabled = true;
@@ -286,20 +325,21 @@ $("#pay-frequency")?.addEventListener("change", event => {
 payrollForm?.addEventListener("submit", async event => {
   event.preventDefault();
   const data = formData(payrollForm);
-  if (data.status === "Finalized" && !await confirmAction("Finalize this payroll and make the payslip available to the employee? A Super Admin is required to reopen it.", "Finalize payroll")) return;
-  $("#save-payroll").disabled = true;
+  if (!formBusy(payrollForm, true)) return;
   try {
+    if (data.status === "Finalized" && !await confirmAction("Finalize this payroll and make the payslip available to the employee? A Super Admin is required to reopen it.", "Finalize payroll")) return;
     const result = await api("/api/payroll", data);
     payrollForm.closest("dialog")?.close();
     toast(result.message); await refreshSnapshot();
-  } catch (error) { toast(error.message, true); }
-  finally { $("#save-payroll").disabled = false; }
+  } catch (error) { formFeedback(payrollForm, error.message); toast(error.message, true); }
+  finally { formBusy(payrollForm, false); }
 });
 on("click", "[data-reopen]", async (event, button) => {
-  const reason = window.prompt("Explain why this finalized payroll needs to be reopened (at least 10 characters):");
-  if (reason === null) return;
-  try { const result = await api(`/api/payroll/${button.dataset.reopen}/reopen`, { reason }); toast(result.message); await refreshSnapshot(); }
-  catch (error) { toast(error.message, true); }
+  const form = $("#reopen-payroll-form");
+  form.reset();
+  form.action = `/api/payroll/${button.dataset.reopen}/reopen`;
+  $(".form-feedback", form)?.remove();
+  openDialog("reopen-payroll-dialog");
 });
 
 on("click", "[data-report]", (event, link) => {
@@ -310,20 +350,26 @@ on("click", "[data-report]", (event, link) => {
 });
 on("submit", "#rates-form", async (event, form) => {
   event.preventDefault();
+  if (!formBusy(form, true)) return;
   try {
     const rates = JSON.parse($("#rates-json").value);
     if (!await confirmAction("Apply this contribution table to future payroll calculations? Saved payslip snapshots will be retained.", "Update payroll rates")) return;
     const result = await api("/api/settings/rates", { rates, reason: $("#rates-reason").value }); form.removeAttribute("data-live-dirty"); toast(result.message); await refreshSnapshot();
-  } catch (error) { toast(error instanceof SyntaxError ? "Check the JSON syntax before saving." : error.message, true); }
+  } catch (error) {
+    const message = error instanceof SyntaxError ? "Check the JSON syntax before saving." : error.message;
+    formFeedback(form, message); toast(message, true);
+  } finally { formBusy(form, false); }
 });
 on("submit", "[data-access-form]", async (event, form) => {
   event.preventDefault();
-  if (!await confirmAction("Apply these account permissions?", "Update user access")) return;
+  if (!formBusy(form, true)) return;
   try {
+    if (!await confirmAction("Apply these account permissions?", "Update user access")) return;
     const result = await api(`/api/users/${form.dataset.userId}/access`, formData(form));
     form.removeAttribute("data-live-dirty");
     toast(result.message); await refreshSnapshot();
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { formFeedback(form, error.message); toast(error.message, true); }
+  finally { formBusy(form, false); }
 });
 
 $("#notification-toggle")?.addEventListener("click", () => {

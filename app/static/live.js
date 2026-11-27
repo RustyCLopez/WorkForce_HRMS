@@ -32,7 +32,7 @@
     morphdom(target, incoming, {
       childrenOnly: true,
       onBeforeElUpdated(from, to) {
-        if (from.hasAttribute("data-live-preserve") || from.hasAttribute("data-live-dirty")) return false;
+        if (from.hasAttribute("data-live-preserve") || from.hasAttribute("data-live-dirty") || from.matches('form[aria-busy="true"]')) return false;
         if (from.matches("input,textarea,select") && from === document.activeElement) return false;
         return !from.isEqualNode(to);
       },

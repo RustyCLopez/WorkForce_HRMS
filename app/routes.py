@@ -218,6 +218,16 @@ def module_context(page):
         shifts=db.session.scalars(select(Shift).order_by(Shift.start)).all(), q=q, department=department,
         departments=sorted({e.department for e in employees}), selected_date=selected_date,
         status_filter=status, employee_form=EmployeeForm(), leave_form=LeaveForm())
+    if not current_user.is_hr:
+        employee_titles = {
+            "portal": ("My Workspace", "Your attendance, schedule, and payslips in one place."),
+            "attendance": ("My Attendance", "Review your check-ins, check-outs, and recorded hours."),
+            "schedules": ("My Schedule", "Know your assigned shift and plan your workweek."),
+            "leave": ("My Leave", "Request time off and follow the status of your requests."),
+            "payroll": ("My Payslips", "View and download your finalized payslips."),
+            "profile": ("My Profile", "Manage your photo and review your account details."),
+        }
+        context["title"], context["subtitle"] = employee_titles[page]
     if page == "dashboard":
         context.update(dashboard_data())
     elif page == "employees":
@@ -245,6 +255,7 @@ def module_context(page):
             context["personal_records"] = db.session.scalars(select(Attendance).where(Attendance.employee_id == employee.id).order_by(Attendance.shift_date.desc()).limit(7)).all()
             context["personal_payrolls"] = db.session.scalars(select(Payroll).where(Payroll.employee_id == employee.id, Payroll.status == "Finalized").order_by(Payroll.id.desc()).limit(4)).all()
             context["personal_shift"] = shift_for(employee, local_date())
+            context["personal_attendance"] = phone_attendance_state(employee)
             used = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
                 LeaveRequest.status == "Approved", LeaveRequest.kind != "Unpaid", LeaveRequest.starts_on >= local_date().replace(month=1, day=1))).all()
             context["leave_balance"] = max(0, employee.leave_allowance - sum(l.days for l in used))

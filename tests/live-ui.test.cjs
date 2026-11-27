@@ -11,18 +11,22 @@ const initial = `<form id="filters"><input id="query" name="q" value=""><button>
   <div id="personal-qr" data-live-preserve><strong id="active-qr">Keep this generated QR</strong></div>
   <table><tbody id="records"><tr><td>Initial record</td></tr></tbody></table>`;
 
-function setup(t, { role = "super_admin", streaming = true } = {}) {
+function setup(t, { role = "super_admin", streaming = true, mobile = false } = {}) {
   const dom = new JSDOM(`<!doctype html><head><meta name="csrf-token" content="initial-csrf"></head>
     <body data-authenticated="true" data-page="employees" data-role="${role}">
-    <a id="account-identity"></a><span id="notification-dot"></span><div id="notification-list"></div>
+    <aside id="sidebar"><button id="menu-close">Close navigation</button><nav><a class="nav-item" href="/profile"><span>My Profile</span></a><a class="nav-item" href="/attendance"><span>${role === "employee" ? "My Attendance" : "Attendance"}</span></a>${role === "super_admin" ? '<a class="nav-item" href="/settings"><span>Settings</span></a>' : ''}</nav></aside>
+    <button id="menu-toggle" aria-expanded="false">Menu</button><button id="nav-backdrop" hidden></button>
+    <button data-open="workspace-search-dialog">Find a page</button><dialog id="workspace-search-dialog"><h2>Go to a page</h2><input id="workspace-search-input"><nav id="workspace-search-results"></nav><p id="workspace-search-empty" hidden>No pages</p></dialog>
+    <div class="app-shell"><a id="account-identity"></a><span id="notification-dot"></span><div id="notification-list"></div>
     <span data-count="pending"></span><span class="live-status"><span id="live-label"></span></span>
-    <div id="live-content">${initial}</div><div id="toast" hidden></div>
-    <dialog id="employee-dialog"><h2 id="employee-dialog-title"></h2><form id="employee-form"><input name="name" value="Unsaved employee draft"></form></dialog>
+    <div id="live-content">${initial}</div><div id="toast" hidden></div></div>
+    <dialog id="reopen-payroll-dialog"><form id="reopen-payroll-form" data-api-form><h2>Reopen payroll</h2><textarea name="reason"></textarea><button>Reopen payroll</button></form></dialog><dialog id="employee-dialog"><h2 id="employee-dialog-title"></h2><form id="employee-form"><input name="name" value="Unsaved employee draft"></form></dialog>
     <dialog id="payroll-dialog"><form id="payroll-form"><input name="salary" type="number" value="30000" required><input name="employee_id" value="1"><button id="save-payroll">Save payroll</button></form><span id="pay-net"></span><span id="pay-error"></span><div id="pay-lines"></div></dialog>
     <dialog id="profile-photo-dialog"><form data-upload-form action="/api/profile/photo"><img id="profile-photo-preview" hidden><span id="profile-preview-hint"></span><input id="profile-photo-file" name="photo" type="file"><button>Save photo</button></form></dialog>
     </body>`, { url: "http://localhost/employees", runScripts: "outside-only", pretendToBeVisual: true });
   t.after(() => dom.window.close());
   const { window } = dom;
+  window.matchMedia = () => ({ matches: mobile, addEventListener() {} });
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   window.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new window.Event("close")); };
   class FakeEventSource {
@@ -48,7 +52,7 @@ function setup(t, { role = "super_admin", streaming = true } = {}) {
     return { ok: true, status: 200, json: async () => body };
   };
   const context = dom.getInternalVMContext();
-  for (const filename of ["vendor/morphdom-2.7.8.min.js", "app.js", "live.js"]) {
+  for (const filename of ["vendor/morphdom-2.7.8.min.js", "app.js", "live.js", "workspace.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "app", "static", filename), "utf8"), context, { filename });
   }
   return { window, state, requests, FakeEventSource };
@@ -244,4 +248,99 @@ test("phone attendance enables the valid action after a live schedule change and
   assert.equal(timeIn.disabled, true);
   assert.equal(timeOut.disabled, false);
   assert.match(window.document.getElementById("phone-action-help").textContent, /Tap Time Out/);
+});
+
+test("mobile navigation closes with Escape and restores focus without leaving the workspace inert", async t => {
+  const { window } = setup(t, { mobile: true });
+  const document = window.document;
+  const toggle = document.getElementById("menu-toggle");
+  assert.equal(document.getElementById("sidebar").hasAttribute("inert"), true);
+  toggle.click();
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(document.getElementById("nav-backdrop").hidden, false);
+  assert.equal(document.querySelector(".app-shell").hasAttribute("inert"), true);
+  document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(document.getElementById("nav-backdrop").hidden, true);
+  assert.equal(document.querySelector(".app-shell").hasAttribute("inert"), false);
+  assert.equal(document.activeElement, toggle);
+});
+
+test("page search uses each role's own navigation and supports keyboard browsing", async t => {
+  for (const role of ["super_admin", "hr_admin", "employee"]) {
+    const { window } = setup(t, { role });
+    const document = window.document;
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    assert.equal(document.getElementById("workspace-search-dialog").open, true);
+    const query = document.getElementById("workspace-search-input");
+    query.value = "settings"; query.dispatchEvent(new window.Event("input", { bubbles: true }));
+    assert.equal(document.querySelectorAll(".page-result").length, role === "super_admin" ? 1 : 0, role);
+    query.value = "attendance"; query.dispatchEvent(new window.Event("input", { bubbles: true }));
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    assert.equal(document.activeElement.getAttribute("href"), "http://localhost/attendance");
+    assert.match(document.activeElement.textContent, role === "employee" ? /My Attendance/ : /Attendance/);
+  }
+});
+
+test("API forms prevent duplicate saves and retain actionable inline errors and drafts", async t => {
+  const { window } = setup(t);
+  await window.WorkForceLive.refresh();
+  const form = window.document.getElementById("employee-form");
+  form.dataset.apiForm = "";
+  form.action = "/api/example/invalid";
+  const button = window.document.createElement("button"); button.textContent = "Save"; form.append(button);
+  let finish;
+  let saves = 0;
+  const originalFetch = window.fetch;
+  window.fetch = (url, options) => {
+    if (!String(url).endsWith("/api/example/invalid")) return originalFetch(url, options);
+    saves++;
+    return new Promise(resolve => { finish = () => resolve({ ok: false, json: async () => ({ error: "Employee number is already in use." }) }); });
+  };
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(saves, 1);
+  assert.equal(button.disabled, true);
+  assert.equal(form.getAttribute("aria-busy"), "true");
+  finish(); await delay(10);
+  assert.equal(button.disabled, false);
+  assert.equal(form.hasAttribute("aria-busy"), false);
+  assert.match(form.querySelector('[role="alert"]').textContent, /already in use/);
+  assert.equal(form.elements.name.value, "Unsaved employee draft");
+});
+
+test("password visibility is explicit and returns to hidden when a dialog is reopened", async t => {
+  const { window } = setup(t);
+  const dialog = window.document.getElementById("employee-dialog");
+  const password = window.document.createElement("input");
+  password.id = "employee-secret"; password.type = "password"; password.value = "SyntheticTestPassword";
+  dialog.querySelector("form").append(password);
+  window.document.dispatchEvent(new window.CustomEvent("workforce:updated"));
+  const toggle = dialog.querySelector("[data-password-toggle]");
+  assert.equal(toggle.type, "button");
+  toggle.click();
+  assert.equal(password.type, "text");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  const opener = window.document.createElement("button");
+  opener.dataset.open = "employee-dialog"; window.document.body.append(opener); opener.click();
+  assert.equal(password.type, "password");
+  assert.equal(password.value, "SyntheticTestPassword");
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+});
+
+test("payroll reopening uses an in-app reason dialog and submits the written reason", async t => {
+  const { window, state, requests } = setup(t);
+  state.html = '<button data-reopen="42">Reopen</button>';
+  await window.WorkForceLive.refresh();
+  window.document.querySelector("[data-reopen]").click();
+  const dialog = window.document.getElementById("reopen-payroll-dialog");
+  assert.equal(dialog.open, true);
+  const form = dialog.querySelector("form");
+  form.elements.reason.value = "Correct verified attendance adjustment.";
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await delay(10);
+  const request = requests.find(row => row.url.endsWith("/api/payroll/42/reopen"));
+  assert.ok(request);
+  assert.equal(JSON.parse(request.options.body).reason, "Correct verified attendance adjustment.");
+  assert.equal(dialog.open, false);
 });

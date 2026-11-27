@@ -80,6 +80,16 @@ Equivalent command: `.\.venv\Scripts\python.exe run.py` (`--lan` remains support
 
 Phone Time In, Time Out, server timestamps, and visibility in the HR roster have been verified against XAMPP MySQL using temporary records in an outer transaction. All test changes were rolled back. A physical phone scan and Wi-Fi/firewall reachability still need confirmation on your devices.
 
+## Workspace interface
+
+Super Admin and HR Admin have role-specific dashboard shortcuts. The Employee workspace includes its own attendance summary, assigned shift hours, leave balance, QR controls, and recent payslips. Page titles and navigation match the signed-in role.
+
+Use **Find a page** or **Ctrl+K** to search the pages available to your account. Arrow keys move through the results and Escape closes the dialog. On phones and tablets, the menu opens a drawer with a backdrop, keyboard focus containment, and a close control. Wide record tables scroll inside their cards and can be reached with the keyboard. Filters have a reset action when a query is active.
+
+Forms show errors inside the form and preserve unsaved values. Saving shows a busy indicator and prevents duplicate submissions. Password fields have an explicit Show/Hide control. Payroll reopening uses an application dialog with a required reason. Live updates preserve busy forms, drafts, and generated QR codes.
+
+After updating this checkout, restart the server and use **Ctrl+F5** on the computer to load the current interface assets. The interface uses local assets and does not require an external font or UI service.
+
 ## Your profile photo
 
 Super Admin, HR Admin, and Employee can open **My Profile** from the sidebar or click their account avatar/name at the top. Choose **Update photo**, select a JPG, PNG, or WebP up to 4 MB, review its preview, and save. The server validates the actual image, applies its EXIF orientation, crops it to 240 ? 240, and stores a normalized JPEG rather than the original file or metadata.
