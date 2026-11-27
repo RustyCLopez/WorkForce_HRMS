@@ -14,6 +14,7 @@
       data-state="{{ attendance_state|tojson|forceescape }}">
     <div class="phone-section-heading"><h2>Your attendance</h2><span class="phone-status" id="phone-status">{{ attendance_state.status }}</span></div>
     <p class="phone-shift"><span id="phone-shift-name">{{ attendance_state.shift_name }}</span> · <span id="phone-shift-date">{{ attendance_state.date_label }}</span></p>
+    <p class="phone-shift-window" id="phone-shift-window">{{ attendance_state.shift_window_label }}</p>
     <div class="phone-clock"><span>PHILIPPINE TIME</span><time id="phone-clock">Connecting…</time><small id="phone-clock-date"></small></div>
     <div class="phone-time-grid">
       {% for key, label in [('time_in','Time In'),('time_out','Time Out')] %}
@@ -23,14 +24,15 @@
       </div>
       {% endfor %}
     </div>
-    <p class="phone-next-note" id="phone-next-note">{{ attendance_state.message }}</p>
+    <p class="phone-next-note {{ 'is-unavailable' if not attendance_state.can_time_in and not attendance_state.can_time_out and attendance_state.status != 'Shift completed' }}" id="phone-next-note" role="status">{{ attendance_state.message }}</p>
     <form id="phone-attendance-form" method="post" action="{{ url_for('web.phone_attendance', token=token) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="phone-action-grid">
-        <button type="submit" class="button" name="action" value="Time In" {% if not attendance_state.can_time_in %}disabled{% endif %}>{{ icon('clock',19) }} Time In</button>
-        <button type="submit" class="button secondary" name="action" value="Time Out" {% if not attendance_state.can_time_out %}disabled{% endif %}>{{ icon('logout',19) }} Time Out</button>
+        <button type="submit" class="button" name="action" value="Time In" aria-describedby="phone-next-note phone-action-help" {% if not attendance_state.can_time_in %}disabled{% endif %}>{{ icon('clock',19) }} Time In</button>
+        <button type="submit" class="button secondary" name="action" value="Time Out" aria-describedby="phone-next-note phone-action-help" {% if not attendance_state.can_time_out %}disabled{% endif %}>{{ icon('logout',19) }} Time Out</button>
       </div>
     </form>
+    <p class="phone-action-help" id="phone-action-help">{{ attendance_state.action_help }}</p>
     <p class="phone-result" id="phone-result" role="status" aria-live="polite"></p>
     <button type="button" class="text-button phone-refresh" id="phone-refresh">{{ icon('clock',16) }} Refresh attendance</button>
     <noscript><p>Enable JavaScript in your browser to record attendance.</p></noscript>

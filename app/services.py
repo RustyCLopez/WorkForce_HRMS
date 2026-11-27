@@ -206,8 +206,11 @@ def attendance_position(employee, lock=False):
         outcome, detail = "Cooldown", "Please wait before scanning again. Your Time In is already recorded."
     elif not record:
         start, end = shift_window(shift, day)
-        if not start - timedelta(hours=2) <= local_now() <= end:
-            outcome, detail = "Rejected", "Time In is allowed from two hours before your assigned shift until its end."
+        opens = start - timedelta(hours=2)
+        if local_now() < opens:
+            outcome, detail = "Rejected", f"Time In opens on {opens:%d %b %Y at %I:%M %p} PHT for your assigned shift ({shift.name})."
+        elif local_now() > end:
+            outcome, detail = "Rejected", f"Your assigned shift ({shift.name}) ended on {end:%d %b %Y at %I:%M %p} PHT. Time In is closed. Ask HR to check your schedule if you are working different hours."
     return record, day, shift, outcome, detail
 
 
@@ -217,16 +220,33 @@ def phone_attendance_state(employee, qr_ready=True, message=None):
     if record and record.time_in and not record.time_out:
         cooldown = max(0, math.ceil((record.time_in + timedelta(seconds=current_app.config["SCAN_COOLDOWN_SECONDS"]) - utcnow()).total_seconds()))
     completed = bool(record and record.time_out)
+    window_label = "No working shift assigned"
+    if shift:
+        start, end = shift_window(shift, day)
+        window_label = f"{start:%I:%M %p} - {end:%I:%M %p} PHT"
+        if end.date() != day:
+            window_label += f" (ends {end:%d %b %Y})"
+    if completed:
+        action_help = "Both attendance actions are complete for this shift."
+    elif record:
+        if cooldown:
+            action_help = f"Time Out is available in {cooldown} seconds. " + ("Keep this card open until then." if qr_ready else "Then generate and scan a fresh QR for Time Out.")
+        else:
+            action_help = "Tap Time Out to finish your shift." if qr_ready and not outcome else "Generate and scan a fresh QR for Time Out."
+    else:
+        wait = current_app.config["SCAN_COOLDOWN_SECONDS"]
+        action_help = "Record Time In first. For Time Out, " + (f"wait at least {wait} seconds and " if wait else "") + "scan a fresh QR."
     return {
         "shift_date": day.isoformat(), "date_label": day.strftime("%d %b %Y"),
         "shift_name": shift.name if shift else "No shift assigned",
+        "shift_window_label": window_label, "action_help": action_help,
         "time_in": record.time_in.isoformat() + "Z" if record and record.time_in else None,
         "time_out": record.time_out.isoformat() + "Z" if record and record.time_out else None,
         "time_in_label": local_time(record.time_in, "%I:%M:%S %p") if record and record.time_in else "Not recorded",
         "time_out_label": local_time(record.time_out, "%I:%M:%S %p") if record and record.time_out else "Not recorded",
         "time_in_date": local_time(record.time_in, "%d %b %Y") if record and record.time_in else "",
         "time_out_date": local_time(record.time_out, "%d %b %Y") if record and record.time_out else "",
-        "status": "Shift completed" if completed else "On duty" if record and record.time_in else "Awaiting Time In",
+        "status": "Shift completed" if completed else "On duty" if record and record.time_in else "Time In unavailable" if outcome else "Awaiting Time In",
         "can_time_in": bool(qr_ready and not outcome and not record),
         "can_time_out": bool(qr_ready and not outcome and record and not completed),
         "qr_ready": qr_ready, "cooldown_seconds": cooldown,

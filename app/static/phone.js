@@ -29,7 +29,12 @@
     node("phone-status").classList.toggle("is-complete", state.status === "Shift completed");
     node("phone-shift-name").textContent = state.shift_name;
     node("phone-shift-date").textContent = state.date_label;
+    const shiftWindow = node("phone-shift-window");
+    if (shiftWindow) shiftWindow.textContent = state.shift_window_label || "";
     node("phone-next-note").textContent = state.message;
+    node("phone-next-note").classList.toggle("is-unavailable", !state.can_time_in && !state.can_time_out && state.status !== "Shift completed");
+    const actionHelp = node("phone-action-help");
+    if (actionHelp) actionHelp.textContent = state.action_help || "Scan a fresh QR for each attendance action.";
     for (const key of ["time_in", "time_out"]) {
       node(`phone-${key}`).textContent = state[`${key}_label`];
       node(`phone-${key}-date`).textContent = state[`${key}_date`];

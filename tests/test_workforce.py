@@ -401,6 +401,53 @@ class WorkForceTests(unittest.TestCase):
             self.assertIn("assigned shift", response.json["message"])
         self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
 
+    def test_phone_explains_shift_window_and_enables_time_in_after_dated_assignment(self):
+        now = datetime(2026, 11, 26, 19, 27)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            visitor, _, html = self.phone_card(token)
+            endpoint = f"/api/phone/attendance/{token}"
+            state = visitor.get(endpoint).json["state"]
+            self.assertEqual(state["status"], "Time In unavailable")
+            self.assertEqual(state["shift_window_label"], "08:00 AM - 05:00 PM PHT")
+            self.assertIn("05:00 PM", state["message"])
+            self.assertIn("Time In is closed", state["message"])
+            self.assertIn('id="phone-shift-window"', html)
+            self.assertFalse(state["can_time_in"])
+            afternoon = db.session.scalar(select(Shift).where(Shift.name == "Afternoon"))
+            assigned = self.post("/api/schedules", {"employee_id": self.employee_id, "shift_id": afternoon.id,
+                "starts_on": "2026-11-26", "ends_on": "2026-11-26"})
+            self.assertEqual(assigned.status_code, 200)
+            state = visitor.get(endpoint).json["state"]
+            self.assertEqual(state["shift_name"], "Afternoon")
+            self.assertEqual(state["shift_window_label"], "01:00 PM - 10:00 PM PHT")
+            self.assertTrue(state["can_time_in"])
+            self.assertFalse(state["can_time_out"])
+            self.assertIn("Record Time In first", state["action_help"])
+            self.assertEqual(self.employee.shift.name, "Morning")
+            self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
+
+    def test_phone_window_boundary_and_overnight_hours_are_explicit(self):
+        for now, allowed, phrase in [(datetime(2026, 11, 26, 5, 59), False, "Time In opens"),
+                                     (datetime(2026, 11, 26, 6), True, "Confirm your identity"),
+                                     (datetime(2026, 11, 26, 17), True, "Confirm your identity"),
+                                     (datetime(2026, 11, 26, 17, 0, 1), False, "Time In is closed")]:
+            with self.subTest(now=now), patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+                token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+                visitor, _, _ = self.phone_card(token)
+                state = visitor.get(f"/api/phone/attendance/{token}").json["state"]
+                self.assertEqual(state["can_time_in"], allowed)
+                self.assertIn(phrase, state["message"])
+        self.employee.shift = db.session.scalar(select(Shift).where(Shift.name == "Night"))
+        db.session.commit()
+        now = datetime(2026, 11, 26, 22)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            visitor, _, _ = self.phone_card(token)
+            state = visitor.get(f"/api/phone/attendance/{token}").json["state"]
+            self.assertEqual(state["shift_window_label"], "10:00 PM - 07:00 AM PHT (ends 27 Nov 2026)")
+            self.assertTrue(state["can_time_in"])
+
     def test_phone_qr_uses_configured_lan_address(self):
         lan = self.post(f"/api/qr/{self.employee_id}").json
         self.assertTrue(lan["phone_ready"])

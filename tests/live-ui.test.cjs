@@ -194,3 +194,54 @@ test("phone QR hides a computer-only link from an older server and shows the val
   assert.equal(container.querySelector("a").href, result.url);
   assert.match(container.textContent, /Phone address: http:\/\/192\.168\.1\.20:5001/);
 });
+
+test("phone attendance enables the valid action after a live schedule change and explains disabled actions", async t => {
+  const dom = new JSDOM(`<!doctype html><head><meta name="csrf-token" content="phone-csrf"></head><body>
+    <section id="phone-attendance" data-endpoint="/api/phone/attendance/token" data-events="/api/phone/events/token">
+      <span id="phone-status"></span><span id="phone-shift-name"></span><span id="phone-shift-date"></span>
+      <p id="phone-shift-window"></p><p id="phone-next-note"></p><p id="phone-action-help"></p>
+      <time id="phone-clock"></time><span id="phone-clock-date"></span>
+      <time id="phone-time_in"></time><span id="phone-time_in-date"></span>
+      <time id="phone-time_out"></time><span id="phone-time_out-date"></span>
+      <form id="phone-attendance-form"><button name="action" value="Time In" disabled>Time In</button><button name="action" value="Time Out" disabled>Time Out</button></form>
+      <p id="phone-result"></p><button id="phone-refresh">Refresh attendance</button>
+    </section></body>`, { url: "http://192.168.1.20/verify/token", runScripts: "outside-only", pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const state = { status: "Time In unavailable", shift_name: "Morning", date_label: "26 Nov 2026",
+    shift_window_label: "08:00 AM - 05:00 PM PHT", message: "Your assigned shift ended. Time In is closed.",
+    action_help: "Record Time In first.", server_time: new Date().toISOString(),
+    can_time_in: false, can_time_out: false, time_in: null, time_out: null,
+    time_in_label: "Not recorded", time_out_label: "Not recorded", time_in_date: "", time_out_date: "" };
+  window.document.getElementById("phone-attendance").dataset.state = JSON.stringify(state);
+  class PhoneEventSource {
+    static CLOSED = 2;
+    constructor() { this.readyState = 1; this.listeners = {}; PhoneEventSource.current = this; }
+    addEventListener(type, callback) { this.listeners[type] = callback; }
+    emit(type) { this.listeners[type]?.(); }
+    close() { this.readyState = 2; }
+  }
+  window.EventSource = PhoneEventSource;
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ state: structuredClone(state) }) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "app", "static", "phone.js"), "utf8"), dom.getInternalVMContext());
+  const timeIn = window.document.querySelector('[value="Time In"]');
+  const timeOut = window.document.querySelector('[value="Time Out"]');
+  assert.equal(timeIn.disabled, true);
+  assert.equal(timeOut.disabled, true);
+  assert.equal(window.document.getElementById("phone-next-note").classList.contains("is-unavailable"), true);
+  Object.assign(state, { status: "Awaiting Time In", shift_name: "Afternoon", can_time_in: true,
+    shift_window_label: "01:00 PM - 10:00 PM PHT", message: "Confirm your identity, then choose Time In." });
+  PhoneEventSource.current.emit("change");
+  await delay(10);
+  assert.equal(timeIn.disabled, false);
+  assert.equal(timeOut.disabled, true);
+  assert.match(window.document.getElementById("phone-shift-window").textContent, /01:00 PM - 10:00 PM/);
+  assert.equal(window.document.getElementById("phone-next-note").classList.contains("is-unavailable"), false);
+  Object.assign(state, { status: "On duty", can_time_in: false, can_time_out: true,
+    action_help: "Tap Time Out to finish your shift." });
+  PhoneEventSource.current.emit("change");
+  await delay(10);
+  assert.equal(timeIn.disabled, true);
+  assert.equal(timeOut.disabled, false);
+  assert.match(window.document.getElementById("phone-action-help").textContent, /Tap Time Out/);
+});
