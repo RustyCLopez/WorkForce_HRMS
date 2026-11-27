@@ -36,3 +36,41 @@ th,td,.person strong,.person-link,.dashboard-bottom th,.dashboard-bottom td,.das
 @media(min-width:1101px){.dashboard-middle,.dashboard-bottom{grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr)}}
 @media(max-width:1100px){.dashboard-middle,.dashboard-bottom{grid-template-columns:1fr}.page-heading{align-items:flex-start}.welcome-banner p{font-size:14px}.welcome-date{font-size:10px}.kpi-top{font-size:14px}.page-actions>.button{font-size:12px}.sidebar{width:235px}:root{--sidebar:235px}.top-user small{font-size:10px}.workspace{font-size:12px}.bar-name{font-size:12px}}
 @media(max-width:700px){:root{--sidebar:245px}.page-actions>.button{font-size:12px}.page-heading h1{font-size:24px}.page-heading p{font-size:13px}.page-heading .eyebrow{font-size:9px}.kpi-top{font-size:12px}.kpi p{font-size:11px}.welcome-banner p,.welcome-bottom{font-size:13px}.welcome-banner{min-height:235px}.welcome-banner h2{font-size:25px}.welcome-date{font-size:9px}.welcome-art{opacity:.28}.top-user strong{font-size:12px}.top-user small{font-size:10px}.table-footer{font-size:12px}.bar-name{font-size:10px}.main-footer{font-size:10px}.info-strip{font-size:12px}.mini-kpi>div>span{font-size:12px}.filter-bar>select,.search-input>input,.inline-form>input,.inline-form>select{font-size:14px}.form-grid .field>input{font-size:14px}.field label{font-size:13px}.pay-line{font-size:12px}.pay-lines{display:block}.payroll-strip{flex-wrap:wrap}.payroll-strip>.button{margin-left:45px;font-size:12px}.directory-heading p{font-size:12px}.mini-kpi-grid{grid-template-columns:1fr}.mini-kpi{flex-direction:row;align-items:center}.mini-kpi strong{font-size:24px;margin-top:4px}.mini-kpi>div{display:flex;align-items:center;justify-content:space-between;flex:1}.portal-stats h3{font-size:12px}.shift-summary-card h3{font-size:16px}}
+.phone-attendance-page{max-width:460px;font-size:16px;padding:24px 18px 36px}
+.phone-attendance-page>.brand{margin-bottom:22px}
+.phone-attendance-page .id-top-strip{padding:15px 20px;font-size:12px;color:#fff}
+.phone-attendance-page .public-id-body{padding:24px 20px}
+.phone-attendance-page .public-id h1{margin:16px 0 8px;font-size:25px;color:#202632}
+.phone-attendance-page .public-id p{font-size:15px;color:#596273;margin-bottom:12px}
+.phone-attendance-page .id-rule{margin:19px 0}
+.phone-attendance-page .public-id-body>small{font-size:12px;color:#647084;letter-spacing:.06em}
+.phone-attendance-page .employee-number{display:block;margin:7px 0 12px;color:#202632}
+.phone-attendance-page .id-bottom-strip{font-size:12px;color:#647084}
+.phone-attendance-page .id-privacy{font-size:13px;color:#647084;margin-top:18px}
+.phone-attendance{margin-top:20px;padding:22px 20px;text-align:left;border-radius:16px}
+.phone-section-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.phone-section-heading h2{font-size:20px}
+.phone-status{font-size:13px;font-weight:600;border-radius:20px;padding:6px 10px;color:#a33e1b;background:#fff0e9}
+.phone-status.is-complete{color:#176247;background:#eaf7ef}
+.phone-shift{font-size:14px;color:#596273;margin-top:9px}
+.phone-clock{display:flex;flex-direction:column;align-items:center;background:#f7f8fa;border-radius:12px;padding:18px 8px;margin:20px 0}
+.phone-clock>span{font-size:12px;letter-spacing:.09em;color:#647084;font-weight:600}
+.phone-clock>time{font-size:30px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:#202632;margin:7px 0}
+.phone-clock>small{font-size:13px;color:#596273}
+.phone-time-grid,.phone-action-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.phone-time-entry{padding:14px 10px;border:1px solid #e3e6eb;border-radius:10px;display:flex;flex-direction:column;gap:7px;min-width:0}
+.phone-time-entry>span{font-size:14px;font-weight:600;color:#596273}
+.phone-time-entry>time{font-size:17px;font-weight:650;color:#202632;font-variant-numeric:tabular-nums;white-space:nowrap}
+.phone-time-entry>small{font-size:12px;color:#647084;min-height:15px}
+.phone-next-note{font-size:14px;line-height:1.6;color:#596273;margin:17px 0}
+.phone-action-grid .button{min-height:50px;font-size:16px;justify-content:center}
+.phone-action-grid .button:disabled{cursor:default;opacity:.43}
+.phone-result{font-size:14px;line-height:1.6;color:#176247;margin-top:14px;font-weight:500}
+.phone-result:empty{display:none}
+.phone-result.is-error{color:#af3028}
+.phone-refresh{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;margin-top:16px;padding:9px;font-size:14px}
+.phone-help{font-size:14px;line-height:1.7;color:#596273;margin-top:18px}
+.qr-content .phone-qr-hint{font-size:14px;color:#596273;line-height:1.6;margin:12px 0}
+.qr-content .phone-qr-hint.needs-lan{color:#a33e1b;background:#fff0e9;padding:12px;border-radius:8px}
+.qr-content>.button{margin:5px}
+@media(max-width:360px){.phone-attendance{padding:20px 14px}.phone-time-grid,.phone-action-grid{gap:8px}.phone-time-entry>time{font-size:15px}.phone-clock>time{font-size:27px}}

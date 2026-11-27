@@ -1,5 +1,7 @@
 # Applying ELEC4 Lesson 7 and Lesson 8
 
+Phone attendance applies the same request lifecycle: a GET to a signed `/verify/<token>` URL renders the employee ID and current attendance without changing records. A CSRF-protected POST to `/api/phone/attendance/<token>` validates the requested Time In or Time Out, locks the employee and QR rows, and commits the server timestamp to MySQL. A signed QR grants only one attendance action for its employee; it does not log the phone into an account. Jinja renders the initial phone card, and same-origin fetch requests refresh its state and the HR attendance roster.
+
 The lecture decks are used as teaching references for the HRMS requested by the user. Their standalone classroom activities are not additional requested deliverables. The project retains the Flask + SQLAlchemy + MySQL stack in the final feature document while applying the lessons' routing, templates, forms, sessions, and CRUD principles.
 
 ## Lesson 7 Introduction to Flask Application

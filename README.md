@@ -1,6 +1,6 @@
 # WorkForce HRMS
 
-A local Flask application with the approved SmartHR-inspired orange-and-white interface. It uses server-rendered Jinja pages, Flask-WTF forms, SQLAlchemy models, and MySQL for the main application. Nothing has been published or deployed.
+A local Flask application with the approved SmartHR-inspired orange-and-white interface. It uses server-rendered Jinja pages, Flask-WTF forms, SQLAlchemy models, and MySQL for the main application. The application runs locally; no hosting deployment has been created.
 
 ## Run WorkForce
 
@@ -50,22 +50,31 @@ The live connection to XAMPP MariaDB 10.4.32 on port 3307 has been verified. Sch
 
 1. Sign in as Super Admin and explore the command center, directory, reports, audit trail, and settings.
 2. Add an employee with a shift and initial portal password. Upload a profile photo by clicking the employee avatar. Edit and deactivate records using the row controls.
-3. Generate an attendance QR from the employee row. Copy its scanned URL, open Attendance, choose **Scan attendance**, paste the URL, and submit. A USB QR scanner can type into the same field.
+3. Open Attendance, choose **Phone attendance QR**, select the employee, and generate their QR. Scan it with the phone's normal camera to open the ID and Time In / Time Out controls. Employee directory rows also provide the same QR. The **USB scanner** option remains available for a USB scanner or pasted QR content.
 4. A new employee can clock in from two hours before the assigned shift until its end. QR codes expire after five minutes by default. Each QR is valid for one attendance action. Replayed, revoked, expired, and invalid codes are rejected and logged.
 5. Generate a fresh QR after at least the default 60-second cooldown to record Time Out. A third scan for a completed shift is rejected. Use a suitable current shift and check existing attendance before recording a scan.
 6. Test an overnight shift. Its Time Out belongs to the original shift date. Open shifts older than 24 hours require HR correction.
-7. Sign in as Employee, generate your own QR in My Workspace, view your records, request leave, and download your own finalized payslips. Employees cannot scan attendance themselves or view other employees' private records.
+7. Sign in as Employee, generate your own QR in My Workspace, view your records, request leave, and download your own finalized payslips. A valid signed attendance QR opens the phone card without HR sign-in and permits only that employee's Time In or Time Out. It provides no account access or access to other employees' private records. The general USB scanner API remains HR-only.
 8. Sign in as HR Admin and approve/reject leave, assign rotating schedules using non-overlapping date ranges, and enter a justified attendance correction. The original correction values remain in the audit trail, and original scan logs remain intact.
 9. Open Payroll Simulator, adjust inputs, and review the server-calculated preview. Save a draft or finalize it. Finalized payroll blocks overlapping payrolls and attendance changes. A Super Admin can reopen it with a written reason, then HR can recalculate and finalize.
 10. Export employee, leave, attendance, and payroll reports as CSV or PDF. CSV files can be opened in Excel.
 
-The dashboard metrics, department chart, attendance activity, notifications, and attendance roster poll the server every 15 seconds. This is HTTP polling, not a WebSocket connection. Restoring a background tab immediately refreshes these values.
+The dashboard metrics, department chart, attendance activity, notifications, and attendance roster poll the server every 5 seconds. This is HTTP polling, not a WebSocket connection. Restoring a background tab immediately refreshes these values.
 
 ### Phone testing on your own network
 
-The default `127.0.0.1` QR URL works on the host computer. A phone cannot reach your computer through the phone's own loopback address. For deliberate testing on a trusted LAN, set `QR_BASE_URL` in `.env` to `http://YOUR-COMPUTER-LAN-IP:5000`, run `run.py --host 0.0.0.0`, and use the same Wi-Fi network. This is an optional local network run, with no hosting or public deployment. No firewall settings are changed by this project. If network policy blocks the connection, continue testing on the host computer.
+1. Start MySQL in XAMPP. Connect the computer and phone to the same trusted Wi-Fi network.
+2. Stop any existing WorkForce terminal with Ctrl+C, then double-click **START_PHONE.bat**. It checks MySQL, detects the computer's LAN IPv4 address, and uses that address for QR links. Keep the terminal open. This does not deploy the application or change `.env` or firewall rules.
+3. Open `http://127.0.0.1:5000` on the computer and sign in as HR or Super Admin. Open **Attendance → Phone attendance QR**, select the employee, and choose **Generate phone QR**.
+4. Scan the QR with the phone's normal camera and open its link. The phone displays the employee photo/initials, name, employee number, department, position, assigned shift, and recorded Time In / Time Out with their Philippine calendar dates.
+5. Choose the available **Time In** or **Time Out** button. Opening the link alone does not record attendance. The server saves its own timestamp to MySQL; phone-submitted dates, employee IDs, and times cannot override it. A success message and the saved time appear on the phone. The system's attendance roster and dashboard update within the next 5-second refresh.
+6. Generate and scan a fresh QR for the next action. Each code expires after 5 minutes by default and is consumed only after a successful attendance action. A repeated tap cannot turn Time In into Time Out. The original phone can refresh its saved receipt for up to an hour; the consumed QR cannot record another action. Cooldown, shift hours, approved leave, inactive employees, and finalized payroll restrictions also apply to phone attendance.
 
-A phone's normal camera can open the QR's mobile employee ID page. An authorized HR session can record attendance from that page. The browser app currently accepts a USB scanner or pasted QR content; an embedded webcam decoder is not included.
+If Windows asks for Python network access, allow it on your trusted **Private** network. Guest Wi-Fi or client isolation can prevent the phone from reaching the computer. Check that the phone can open the LAN address printed in the terminal. If the computer has multiple network adapters, run `run.py --lan --lan-ip YOUR-WIFI-IP`; `--port 5001` is also supported. Restart phone mode and generate new QR links after changing networks. The ordinary local launchers retain computer-only defaults and show a phone setup hint if a QR points to loopback.
+
+Equivalent command: `.\.venv\Scripts\python.exe run.py --lan`. For a manually configured LAN run, `QR_BASE_URL` in `.env` and `run.py --host 0.0.0.0` remain supported. An embedded webcam decoder is unnecessary for this flow: the phone camera opens the signed attendance link.
+
+Phone Time In, Time Out, server timestamps, and visibility in the HR roster have been verified against XAMPP MySQL using temporary records in an outer transaction. All test changes were rolled back. A physical phone scan and Wi-Fi/firewall reachability still need confirmation on your devices.
 
 ## Payroll rules and limits
 
@@ -114,6 +123,7 @@ tests/             Workflow tests and isolated SQLite fixtures
 database/          Empty MySQL database setup
 START_LOCAL.bat    Configured WorkForce application launcher
 START_MYSQL.bat    Configured MySQL launcher
+START_PHONE.bat    Same-Wi-Fi phone attendance launcher
 run.py             Local development entry point
 ```
 

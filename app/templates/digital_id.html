@@ -1,2 +1,54 @@
-{% extends 'base.html' %}{% from 'macros.html' import icon, avatar %}
-{% block layout %}<main class="digital-id-page"><a class="brand" href="{{ url_for('web.dashboard') }}"><img src="{{ url_for('static',filename='logo.svg') }}" width="34" height="34" alt="">Work<span>Force</span></a>{% if employee %}<section class="card public-id"><div class="id-top-strip"><span>OFFICIAL EMPLOYEE ID</span>{{ icon('shield',23) }}</div><div class="public-id-body">{{ avatar(employee,'large') }}<h1>{{ employee.name }}</h1><p>{{ employee.position }}</p><span class="muted-pill">{{ employee.department }}</span><div class="id-rule"></div><small>EMPLOYEE NUMBER</small><strong class="employee-number">{{ employee.number }}</strong><span class="badge active">Active employee</span></div><div class="id-bottom-strip">WorkForce · Human Resource Management</div></section>{% if attendance_qr %}{% if current_user.is_authenticated and current_user.is_hr %}<form id="scan-form" class="id-scan-form"><input type="hidden" name="token" value="{{ token }}"><button class="button full-button">{{ icon('qr',18) }} Record attendance</button><div id="scan-result" role="status"></div></form>{% else %}<p class="id-note">Identity verified. Attendance must be recorded through an authorized HR scanner.</p><a class="button secondary" href="{{ url_for('web.login') }}">HR sign in</a>{% endif %}{% endif %}{% else %}<section class="card invalid-qr">{{ icon('qr',56) }}<h1>{{ outcome }} QR code</h1><p>{{ detail }}</p><a class="button secondary" href="{{ url_for('web.dashboard') }}">Return to workspace</a></section>{% endif %}<small class="id-privacy">Only basic work identity is displayed. Private records remain protected.</small></main>{% endblock %}
+{% extends 'base.html' %}
+{% from 'macros.html' import icon, avatar %}
+{% block layout %}
+<main class="digital-id-page {{ 'phone-attendance-page' if attendance_qr }}">
+  <a class="brand" href="{{ url_for('web.dashboard') }}"><img src="{{ url_for('static',filename='logo.svg') }}" width="34" height="34" alt="">Work<span>Force</span></a>
+  {% if employee %}
+  <section class="card public-id">
+    <div class="id-top-strip"><span>OFFICIAL EMPLOYEE ID</span>{{ icon('shield',23) }}</div>
+    <div class="public-id-body">
+      {{ avatar(employee,'large') }}
+      <h1>{{ employee.name }}</h1><p>{{ employee.position }}</p>
+      <span class="muted-pill">{{ employee.department }}</span>
+      <div class="id-rule"></div><small>EMPLOYEE NUMBER</small>
+      <strong class="employee-number">{{ employee.number }}</strong>
+      <span class="badge active">Active employee</span>
+    </div>
+    <div class="id-bottom-strip">WorkForce · Human Resource Management</div>
+  </section>
+  {% if attendance_qr %}
+  <section class="card phone-attendance" id="phone-attendance"
+      data-endpoint="{{ url_for('web.phone_attendance', token=token) }}"
+      data-state="{{ attendance_state|tojson|forceescape }}">
+    <div class="phone-section-heading"><h2>Your attendance</h2><span class="phone-status" id="phone-status">{{ attendance_state.status }}</span></div>
+    <p class="phone-shift"><span id="phone-shift-name">{{ attendance_state.shift_name }}</span> · <span id="phone-shift-date">{{ attendance_state.date_label }}</span></p>
+    <div class="phone-clock"><span>PHILIPPINE TIME</span><time id="phone-clock">Connecting…</time><small id="phone-clock-date"></small></div>
+    <div class="phone-time-grid">
+      {% for key, label in [('time_in','Time In'),('time_out','Time Out')] %}
+      <div class="phone-time-entry"><span>{{ label }}</span>
+        <time id="phone-{{ key }}" {% if attendance_state[key] %}datetime="{{ attendance_state[key] }}"{% endif %}>{{ attendance_state[key ~ '_label'] }}</time>
+        <small id="phone-{{ key }}-date">{{ attendance_state[key ~ '_date'] }}</small>
+      </div>
+      {% endfor %}
+    </div>
+    <p class="phone-next-note" id="phone-next-note">{{ attendance_state.message }}</p>
+    <form id="phone-attendance-form" method="post" action="{{ url_for('web.phone_attendance', token=token) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="phone-action-grid">
+        <button type="submit" class="button" name="action" value="Time In" {% if not attendance_state.can_time_in %}disabled{% endif %}>{{ icon('clock',19) }} Time In</button>
+        <button type="submit" class="button secondary" name="action" value="Time Out" {% if not attendance_state.can_time_out %}disabled{% endif %}>{{ icon('logout',19) }} Time Out</button>
+      </div>
+    </form>
+    <p class="phone-result" id="phone-result" role="status" aria-live="polite"></p>
+    <button type="button" class="text-button phone-refresh" id="phone-refresh">{{ icon('clock',16) }} Refresh attendance</button>
+    <noscript><p>Enable JavaScript in your browser to record attendance.</p></noscript>
+  </section>
+  <p class="phone-help">Scan a fresh QR from the system for each Time In or Time Out. The recorded time is saved directly to WorkForce.</p>
+  {% endif %}
+  {% else %}
+  <section class="card invalid-qr">{{ icon('qr',56) }}<h1>{{ outcome }} QR code</h1><p>{{ detail }}</p><p>Ask HR to generate a fresh attendance QR, then scan it with your phone camera.</p></section>
+  {% endif %}
+  <small class="id-privacy">Only basic work identity is displayed. Private records remain protected.</small>
+</main>
+{% endblock %}
+{% block dialogs %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js') }}" defer></script>{% endif %}{% endblock %}

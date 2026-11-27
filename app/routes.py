@@ -1,8 +1,8 @@
 import base64
 import csv
 import io
+import ipaddress
 import json
-import os
 import re
 from collections import Counter
 from datetime import datetime, timedelta
@@ -21,7 +21,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from . import db
 from .forms import EmployeeForm, LeaveForm, LoginForm
 from .models import Attendance, AuditLog, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
-from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, read_date, record_scan, refresh_attendance, shift_for, shift_window, super_required, to_utc
+from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, read_date, record_scan, refresh_attendance, shift_for, shift_window, super_required, to_utc
 
 web = Blueprint("web", __name__)
 PAGES = {
@@ -376,14 +376,26 @@ def employee_photo(employee_id):
 @login_required
 def qr_issue(employee_id):
     employee = accessible_employee(employee_id)
+    base = current_app.config["QR_BASE_URL"].rstrip("/")
+    if base:
+        parsed = urlparse(base)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            abort(400, "Configure QR_BASE_URL as your computer's HTTP or HTTPS address.")
     token, expiry = issue_qr(employee)
-    base = os.getenv("QR_BASE_URL", "").rstrip("/")
     url = base + url_for("web.verify_qr", token=token) if base else url_for("web.verify_qr", token=token, _external=True)
+    host = urlparse(url).hostname
+    try:
+        address = ipaddress.ip_address(host)
+        phone_ready = not (address.is_loopback or address.is_unspecified)
+    except ValueError:
+        phone_ready = host != "localhost"
     image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=6, border=4)
     output = io.BytesIO()
     image.save(output)
     return jsonify(token=token, url=url, image="data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode(),
-                   expires_in=current_app.config["QR_EXPIRY_SECONDS"], expires_at=expiry.isoformat() + "Z")
+                   expires_in=current_app.config["QR_EXPIRY_SECONDS"], expires_at=expiry.isoformat() + "Z",
+                   phone_ready=phone_ready,
+                   phone_hint="Scan with your phone camera to open your ID and Time In / Time Out." if phone_ready else "For phone scanning, start START_PHONE.bat, then generate a fresh QR.")
 
 
 @web.post("/api/scan")
@@ -399,9 +411,47 @@ def scan():
 
 @web.get("/verify/<token>")
 def verify_qr(token):
+    employee, qr, outcome, detail, receipt = phone_qr_context(token)
+    visible = not outcome or receipt
+    state = phone_attendance_state(employee, qr_ready=not outcome,
+        message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None) if visible else None
+    return render_template("digital_id.html", title="Employee ID & Attendance", employee=employee if visible else None,
+        token=token, outcome=outcome, detail=detail, attendance_qr=True, attendance_state=state), 200 if visible else 410
+
+
+def phone_qr_context(token):
     employee, qr, outcome, detail = inspect_qr(token)
-    return render_template("digital_id.html", employee=employee if not outcome else None,
-        token=token, outcome=outcome, detail=detail, attendance_qr=True), 200 if not outcome else 410
+    receipt = session.get("phone_qr_receipt", {})
+    # A receipt only permits this browser to view its saved result. It never
+    # authorizes another attendance action or bypasses deactivation/revocation.
+    can_view_receipt = bool(employee and qr and employee.status == "Active" and not qr.revoked
+        and outcome in {"Duplicate", "Expired"} and isinstance(receipt, dict)
+        and receipt.get("digest") == qr.digest and receipt.get("until", "") > utcnow().isoformat())
+    return employee, qr, outcome, detail, can_view_receipt
+
+
+@web.route("/api/phone/attendance/<token>", methods=["GET", "POST"])
+def phone_attendance(token):
+    if request.method == "POST":
+        action = payload().get("action")
+        if action not in ("Time In", "Time Out"):
+            abort(400, "Choose Time In or Time Out.")
+        # The signed, short-lived, single-use QR grants only its own employee's
+        # attendance action. It grants no account or directory access.
+        result = record_scan(token, expected_action=action, source="Phone QR")
+        employee, qr, outcome, detail = inspect_qr(token)
+        if result["success"]:
+            session["phone_qr_receipt"] = {"digest": qr.digest, "until": (utcnow() + timedelta(hours=1)).isoformat()}
+        employee, qr, outcome, detail, receipt = phone_qr_context(token)
+        if not outcome or receipt:
+            result["state"] = phone_attendance_state(employee, qr_ready=not outcome,
+                message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None)
+        return jsonify(result), 200 if result["success"] else 422
+    employee, qr, outcome, detail, receipt = phone_qr_context(token)
+    if outcome and not receipt:
+        return jsonify(error=detail, outcome=outcome, qr_ready=False), 410
+    return jsonify(state=phone_attendance_state(employee, qr_ready=not outcome,
+        message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None))
 
 
 @web.get("/id/<public_id>")

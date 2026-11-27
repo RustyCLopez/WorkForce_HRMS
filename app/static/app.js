@@ -123,7 +123,37 @@ $$('[data-edit-employee]').forEach(button => button.addEventListener("click", as
 }));
 
 let activeEmployeeQR;
+let qrInFlight = false;
+$("#open-phone-qr")?.addEventListener("click", () => {
+  if (qrInFlight) return;
+  $("#qr-content").replaceChildren(make("p", "phone-qr-hint", "Choose an employee and generate their QR. They can scan it with their phone camera."));
+  $("#qr-refresh").disabled = true;
+  activeEmployeeQR = null;
+});
+$("#phone-qr-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const employeeId = $("#qr-employee").value;
+  if (!employeeId) return;
+  const button = $('button', event.currentTarget);
+  button.disabled = true;
+  activeEmployeeQR = employeeId;
+  await renderQR(employeeId);
+  button.disabled = false;
+  $("#qr-refresh").disabled = false;
+});
+$("#qr-employee")?.addEventListener("change", () => {
+  clearInterval(qrTimer);
+  activeEmployeeQR = null;
+  $("#qr-refresh").disabled = true;
+  $("#qr-content").replaceChildren();
+});
 async function renderQR(employeeId, personal = false) {
+  if (qrInFlight) return;
+  qrInFlight = true;
+  const refreshButton = $("#qr-refresh");
+  const employeeSelect = $("#qr-employee");
+  if (refreshButton) refreshButton.disabled = true;
+  if (employeeSelect) employeeSelect.disabled = true;
   const container = $(personal ? "#personal-qr" : "#qr-content");
   container.replaceChildren(make("p", "muted", "Generating a secure QR code…"));
   clearInterval(qrTimer);
@@ -136,10 +166,13 @@ async function renderQR(employeeId, personal = false) {
     const copy = make("button", "button secondary small-button", "Copy scanned URL");
     copy.type = "button";
     copy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(result.url); toast("QR URL copied. Paste it into the HR attendance scanner."); }
+      try { await navigator.clipboard.writeText(result.url); toast("Attendance link copied. Open it on your phone."); }
       catch { const input = make("input"); input.value = result.url; input.readOnly = true; container.append(input); input.select(); }
     });
-    container.replaceChildren(image, countdown, copy);
+    const hint = make("p", "phone-qr-hint" + (result.phone_ready ? "" : " needs-lan"), result.phone_hint);
+    const open = make("a", "button secondary small-button", "Open ID & attendance");
+    open.href = result.url; open.target = "_blank"; open.rel = "noreferrer";
+    container.replaceChildren(image, countdown, hint, open, copy);
     if (personal) {
       const refresh = make("button", "text-button", "Generate a fresh QR");
       refresh.type = "button";
@@ -154,12 +187,18 @@ async function renderQR(employeeId, personal = false) {
     };
     tick(); qrTimer = setInterval(tick, 1000);
   } catch (error) { container.replaceChildren(make("p", "field-error", error.message)); }
+  finally {
+    qrInFlight = false;
+    if (refreshButton) refreshButton.disabled = !activeEmployeeQR;
+    if (employeeSelect) employeeSelect.disabled = false;
+  }
 }
 $$('[data-qr]').forEach(button => button.addEventListener("click", () => {
+  if (qrInFlight) return;
   activeEmployeeQR = button.dataset.qr;
   openDialog("qr-dialog"); renderQR(activeEmployeeQR);
 }));
-$("#qr-refresh")?.addEventListener("click", () => renderQR(activeEmployeeQR));
+$("#qr-refresh")?.addEventListener("click", () => { if (activeEmployeeQR) renderQR(activeEmployeeQR); });
 $("#qr-dialog")?.addEventListener("close", () => clearInterval(qrTimer));
 $$('[data-personal-qr]').forEach(button => button.addEventListener("click", () => renderQR(button.dataset.personalQr, true)));
 $$('[data-photo]').forEach(button => button.addEventListener("click", () => {
@@ -318,7 +357,7 @@ async function refreshSnapshot() {
         departmentChart.append(column);
       });
     }
-    if (document.body.dataset.page === "attendance" && !document.querySelector("dialog[open]")) {
+    if (document.body.dataset.page === "attendance") {
       const liveUrl = "/api/attendance/live" + location.search;
       const live = await api(liveUrl, {}, { method: "GET" });
       // This HTML is rendered and escaped by our same-origin Jinja template.
@@ -346,7 +385,7 @@ async function refreshSnapshot() {
 }
 if (document.body.dataset.authenticated === "true") {
   refreshSnapshot();
-  setInterval(refreshSnapshot, 15000);
+  setInterval(refreshSnapshot, 5000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshSnapshot(); });
 }
 const savedFlash = sessionStorage.getItem("workforce-flash");

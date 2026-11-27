@@ -6,7 +6,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 destination = root / "dist" / "WorkForce_HRMS.zip"
 destination.parent.mkdir(exist_ok=True)
-files = ["README.md", ".gitignore", ".env.example", "requirements.txt", "requirements-lock.txt", "run.py", "vercel.json", "START_LOCAL.bat", "START_MYSQL.bat"]
+files = ["README.md", ".gitignore", ".env.example", "requirements.txt", "requirements-lock.txt", "run.py", "vercel.json", "START_LOCAL.bat", "START_MYSQL.bat", "START_PHONE.bat"]
 for directory in ["app", "api", "database", "docs", "migrations", "scripts", "tests"]:
     files.extend(str(path.relative_to(root)) for path in (root / directory).rglob("*")
                  if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc")

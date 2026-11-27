@@ -1,4 +1,5 @@
 import hashlib
+import math
 import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -165,16 +166,76 @@ def inspect_qr(token, lock=False):
     employee = db.session.get(Employee, payload["employee_id"])
     if not qr or not employee or qr.employee_id != employee.id or employee.status != "Active":
         return employee, qr, "Invalid", "This employee QR is not valid."
+    if qr.revoked:
+        return employee, qr, "Invalid", "A newer QR code has been issued."
     if qr.expires_at < utcnow():
         return employee, qr, "Expired", "This QR code expired. Generate a fresh code."
     if qr.consumed_at:
         return employee, qr, "Duplicate", "This QR has already been scanned. Refresh the employee QR for the next action."
-    if qr.revoked:
-        return employee, qr, "Invalid", "A newer QR code has been issued."
     return employee, qr, None, None
 
 
-def record_scan(token):
+def attendance_position(employee, lock=False):
+    """Resolve the same shift and attendance rules for scanners and phone cards."""
+    def find(query):
+        return db.session.scalar(query.with_for_update() if lock else query)
+
+    record = find(select(Attendance).where(Attendance.employee_id == employee.id,
+        Attendance.time_in.is_not(None), Attendance.time_out.is_(None)).order_by(Attendance.shift_date.desc()))
+    day, shift = attendance_day(employee)
+    if record:
+        day, shift = record.shift_date, record.shift
+        if (utcnow() - record.time_in) > timedelta(hours=24):
+            return record, day, shift, "Rejected", "An earlier shift is still open. Ask HR to correct the attendance record."
+    else:
+        record = find(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date == day))
+    approved_leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
+        LeaveRequest.status == "Approved", LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day))
+    finalized = db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id,
+        Payroll.status == "Finalized", Payroll.starts_on <= day, Payroll.ends_on >= day))
+    outcome, detail = None, None
+    if finalized:
+        outcome, detail = "Rejected", "This payroll period is finalized. HR must arrange controlled reprocessing before attendance can change."
+    elif not shift or str(day.weekday()) not in shift.weekdays.split(","):
+        outcome, detail = "Rejected", "No assigned working shift today. Ask HR to check your schedule."
+    elif approved_leave and not record:
+        outcome, detail = "Rejected", "You are on approved leave for this shift. Ask HR to review your leave first."
+    elif record and record.time_out:
+        outcome, detail = "Duplicate", "Attendance Already Completed for this shift."
+    elif record and (utcnow() - record.time_in).total_seconds() < current_app.config["SCAN_COOLDOWN_SECONDS"]:
+        outcome, detail = "Cooldown", "Please wait before scanning again. Your Time In is already recorded."
+    elif not record:
+        start, end = shift_window(shift, day)
+        if not start - timedelta(hours=2) <= local_now() <= end:
+            outcome, detail = "Rejected", "Time In is allowed from two hours before your assigned shift until its end."
+    return record, day, shift, outcome, detail
+
+
+def phone_attendance_state(employee, qr_ready=True, message=None):
+    record, day, shift, outcome, detail = attendance_position(employee)
+    cooldown = 0
+    if record and record.time_in and not record.time_out:
+        cooldown = max(0, math.ceil((record.time_in + timedelta(seconds=current_app.config["SCAN_COOLDOWN_SECONDS"]) - utcnow()).total_seconds()))
+    completed = bool(record and record.time_out)
+    return {
+        "shift_date": day.isoformat(), "date_label": day.strftime("%d %b %Y"),
+        "shift_name": shift.name if shift else "No shift assigned",
+        "time_in": record.time_in.isoformat() + "Z" if record and record.time_in else None,
+        "time_out": record.time_out.isoformat() + "Z" if record and record.time_out else None,
+        "time_in_label": local_time(record.time_in, "%I:%M:%S %p") if record and record.time_in else "Not recorded",
+        "time_out_label": local_time(record.time_out, "%I:%M:%S %p") if record and record.time_out else "Not recorded",
+        "time_in_date": local_time(record.time_in, "%d %b %Y") if record and record.time_in else "",
+        "time_out_date": local_time(record.time_out, "%d %b %Y") if record and record.time_out else "",
+        "status": "Shift completed" if completed else "On duty" if record and record.time_in else "Awaiting Time In",
+        "can_time_in": bool(qr_ready and not outcome and not record),
+        "can_time_out": bool(qr_ready and not outcome and record and not completed),
+        "qr_ready": qr_ready, "cooldown_seconds": cooldown,
+        "message": message or detail or "Confirm your identity, then choose the available attendance action.",
+        "server_time": utcnow().isoformat() + "Z",
+    }
+
+
+def record_scan(token, expected_action=None, source="QR Scan"):
     employee, qr, outcome, detail = inspect_qr(token)
     record = None
     if not outcome:
@@ -182,47 +243,24 @@ def record_scan(token):
         employee = db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update().execution_options(populate_existing=True))
         employee, qr, outcome, detail = inspect_qr(token, lock=True)
     if not outcome:
-        open_record = db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id,
-            Attendance.time_in.is_not(None), Attendance.time_out.is_(None)).order_by(Attendance.shift_date.desc()).with_for_update())
-        day, shift = attendance_day(employee)
-        if open_record and (utcnow() - open_record.time_in) <= timedelta(hours=24):
-            day, shift = open_record.shift_date, open_record.shift
-            record = open_record
-        elif open_record:
-            outcome, detail = "Rejected", "An earlier shift is still open. Ask HR to correct the attendance record."
+        record, day, shift, outcome, detail = attendance_position(employee, lock=True)
         if not outcome:
-            record = record or db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date == day).with_for_update())
-            approved_leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
-                LeaveRequest.status == "Approved", LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day))
-            finalized = db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id,
-                Payroll.status == "Finalized", Payroll.starts_on <= day, Payroll.ends_on >= day))
-            if finalized:
-                outcome, detail = "Rejected", "This payroll period is finalized. HR must arrange controlled reprocessing before attendance can change."
-            elif not shift or str(day.weekday()) not in shift.weekdays.split(","):
-                outcome, detail = "Rejected", "No assigned working shift today. Ask HR to check your schedule."
-            elif approved_leave and not record:
-                outcome, detail = "Rejected", "You are on approved leave for this shift. Ask HR to review your leave first."
-            elif record and record.time_out:
-                outcome, detail = "Duplicate", "Attendance Already Completed for this shift."
-            elif record and (utcnow() - record.time_in).total_seconds() < current_app.config["SCAN_COOLDOWN_SECONDS"]:
-                outcome, detail = "Cooldown", "Please wait before scanning again. Your Time In is already recorded."
+            action = "Time Out" if record else "Time In"
+            if expected_action and expected_action != action:
+                outcome, detail = "Conflict", f"{expected_action} is not available. Refresh the card and use {action}."
             else:
-                start, end = shift_window(shift, day)
-                if not record and not start - timedelta(hours=2) <= local_now() <= end:
-                    outcome, detail = "Rejected", "Time In is allowed from two hours before your assigned shift until its end."
+                if not record:
+                    record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day, time_in=utcnow(), source=source)
+                    record.shift = shift
+                    db.session.add(record)
+                    outcome, detail = "Time In", f"{employee.name} successfully clocked in."
                 else:
-                    if not record:
-                        record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day, time_in=utcnow())
-                        record.shift = shift
-                        db.session.add(record)
-                        outcome, detail = "Time In", f"{employee.name} successfully clocked in."
-                    else:
-                        record.time_out = utcnow()
-                        outcome, detail = "Time Out", f"{employee.name} successfully clocked out."
-                    refresh_attendance(record)
-                    qr.consumed_at = utcnow()
-                    notify(outcome + " recorded", detail, employee=employee, hr=True)
-    db.session.add(ScanLog(employee_id=employee.id if employee else None, actor_id=current_user.id,
+                    record.time_out = utcnow()
+                    outcome, detail = "Time Out", f"{employee.name} successfully clocked out."
+                refresh_attendance(record)
+                qr.consumed_at = utcnow()
+                notify(outcome + " recorded", detail, employee=employee, hr=True)
+    db.session.add(ScanLog(employee_id=employee.id if employee else None, actor_id=current_user.id if current_user.is_authenticated else None,
                            outcome=outcome, detail=detail, device=request.user_agent.string[:180]))
     db.session.commit()
     return {"outcome": outcome, "message": detail, "success": outcome in {"Time In", "Time Out"}}

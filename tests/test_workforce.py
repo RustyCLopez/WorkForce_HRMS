@@ -270,6 +270,162 @@ class WorkForceTests(unittest.TestCase):
         self.assertEqual(str(record.shift_date), "2026-11-25")
         self.assertGreater(record.worked_minutes, 400)
 
+    def phone_card(self, token, visitor=None):
+        visitor = visitor or self.app.test_client()
+        response = visitor.get(f"/verify/{token}")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        csrf = re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
+        return visitor, csrf, html
+
+    def test_phone_id_time_in_out_and_system_roster_without_hr_login(self):
+        now = datetime(2026, 11, 26, 8, 5)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            endpoint = f"/api/phone/attendance/{token}"
+            visitor, csrf, html = self.phone_card(token)
+            self.assertIn("Test Person", html)
+            self.assertIn("WF-TEST", html)
+            self.assertNotIn("test.person@example.com", html)
+            self.assertNotIn("HR sign in", html)
+            self.assertIn("phone.js", html)
+            self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
+            state = visitor.get(endpoint).json["state"]
+            self.assertTrue(state["can_time_in"])
+            self.assertFalse(state["can_time_out"])
+            self.assertEqual(visitor.post(endpoint, json={"action": "Time In"}).status_code, 400)
+            result = visitor.post(endpoint, json={"action": "Time In", "employee_id": 1, "time_in": "2000-01-01T00:00:00"}, headers={"X-CSRFToken": csrf})
+            self.assertEqual(result.status_code, 200, result.json)
+            self.assertEqual(result.json["outcome"], "Time In")
+            self.assertEqual(result.json["state"]["time_in"], to_utc(now).isoformat() + "Z")
+            self.assertFalse(result.json["state"]["qr_ready"])
+            record = db.session.scalar(select(Attendance).where(Attendance.employee_id == self.employee_id))
+            self.assertEqual(record.source, "Phone QR")
+            self.assertIsNone(record.time_out)
+            log = db.session.scalar(select(ScanLog).where(ScanLog.employee_id == self.employee_id))
+            self.assertIsNone(log.actor_id)
+            self.assertEqual(visitor.post(endpoint, json={"action": "Time Out"}, headers={"X-CSRFToken": csrf}).status_code, 422)
+            self.assertEqual(visitor.get(f"/verify/{token}").status_code, 200)
+            other_phone = self.app.test_client()
+            self.assertEqual(other_phone.get(f"/verify/{token}").status_code, 410)
+            self.assertEqual(other_phone.get(endpoint).status_code, 410)
+            self.assertEqual(visitor.get("/api/snapshot").status_code, 401)
+            roster = self.client.get("/api/attendance/live?date=2026-11-26").json["html"]
+            self.assertIn("Test Person", roster)
+            self.assertIn("08:05 AM", roster)
+        during_cooldown = now + timedelta(seconds=30)
+        with patch("app.services.local_now", return_value=during_cooldown), patch("app.services.utcnow", return_value=to_utc(during_cooldown)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            endpoint = f"/api/phone/attendance/{token}"
+            visitor, csrf, _ = self.phone_card(token, visitor)
+            state = visitor.get(endpoint).json["state"]
+            self.assertFalse(state["can_time_out"])
+            self.assertEqual(state["cooldown_seconds"], 30)
+            response = visitor.post(endpoint, json={"action": "Time Out"}, headers={"X-CSRFToken": csrf})
+            self.assertEqual(response.json["outcome"], "Cooldown")
+        later = now + timedelta(seconds=65)
+        with patch("app.services.local_now", return_value=later), patch("app.services.utcnow", return_value=to_utc(later)):
+            self.assertTrue(visitor.get(endpoint).json["state"]["can_time_out"])
+            wrong_action = visitor.post(endpoint, json={"action": "Time In"}, headers={"X-CSRFToken": csrf})
+            self.assertEqual(wrong_action.status_code, 422)
+            self.assertEqual(wrong_action.json["outcome"], "Conflict")
+            response = visitor.post(endpoint, json={"action": "Time Out"}, headers={"X-CSRFToken": csrf})
+            self.assertEqual(response.status_code, 200, response.json)
+            self.assertEqual(response.json["state"]["time_out"], to_utc(later).isoformat() + "Z")
+            self.assertEqual(response.json["state"]["status"], "Shift completed")
+            self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 1)
+            roster = self.client.get("/api/attendance/live?date=2026-11-26").json["html"]
+            self.assertIn("08:06 AM", roster)
+
+    def test_phone_qr_expiry_revocation_and_input_validation(self):
+        token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+        visitor, csrf, _ = self.phone_card(token)
+        endpoint = f"/api/phone/attendance/{token}"
+        for action in [None, [], {}, "other"]:
+            response = visitor.post(endpoint, json={"action": action}, headers={"X-CSRFToken": csrf})
+            self.assertEqual(response.status_code, 400)
+        self.post(f"/api/qr/{self.employee_id}")
+        self.assertEqual(visitor.get(endpoint).status_code, 410)
+        self.assertNotIn("WF-TEST", visitor.get(f"/verify/{token}").get_data(as_text=True))
+        fresh = self.post(f"/api/qr/{self.employee_id}").json["token"]
+        visitor, csrf, _ = self.phone_card(fresh, visitor)
+        qr = db.session.scalar(select(QRToken).where(QRToken.employee_id == self.employee_id, QRToken.revoked.is_(False)))
+        qr.expires_at = datetime(2000, 1, 1)
+        db.session.commit()
+        response = visitor.post(f"/api/phone/attendance/{fresh}", json={"action": "Time In"}, headers={"X-CSRFToken": csrf})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json["outcome"], "Expired")
+        self.assertNotIn("state", response.json)
+        self.assertEqual(visitor.get("/api/phone/attendance/invalid-token").status_code, 410)
+        self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
+
+    def test_phone_overnight_attendance_retains_both_calendar_dates(self):
+        self.employee.shift = db.session.scalar(select(Shift).where(Shift.name == "Night"))
+        db.session.commit()
+        visitor = self.app.test_client()
+        for now, action in [(datetime(2026, 11, 25, 22, 1), "Time In"), (datetime(2026, 11, 26, 7), "Time Out")]:
+            with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+                token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+                visitor, csrf, _ = self.phone_card(token, visitor)
+                response = visitor.post(f"/api/phone/attendance/{token}", json={"action": action}, headers={"X-CSRFToken": csrf})
+                self.assertEqual(response.status_code, 200, response.json)
+        state = response.json["state"]
+        self.assertEqual(state["shift_date"], "2026-11-25")
+        self.assertEqual(state["time_in_date"], "25 Nov 2026")
+        self.assertEqual(state["time_out_date"], "26 Nov 2026")
+
+    def test_phone_cannot_bypass_leave_or_shift_window(self):
+        now = datetime(2026, 11, 26, 8, 5)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            admin = db.session.scalar(select(User).where(User.role == "super_admin"))
+            leave = LeaveRequest(employee_id=self.employee_id, kind="Vacation", starts_on=now.date(), ends_on=now.date(), days=1, reason="Approved leave", status="Approved", reviewed_by=admin.id)
+            db.session.add(leave)
+            db.session.commit()
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            visitor, csrf, _ = self.phone_card(token)
+            endpoint = f"/api/phone/attendance/{token}"
+            self.assertFalse(visitor.get(endpoint).json["state"]["can_time_in"])
+            response = visitor.post(endpoint, json={"action": "Time In"}, headers={"X-CSRFToken": csrf})
+            self.assertEqual(response.status_code, 422)
+            self.assertIn("approved leave", response.json["message"])
+            leave.status = "Rejected"
+            db.session.commit()
+        after_shift = now.replace(hour=20)
+        with patch("app.services.local_now", return_value=after_shift), patch("app.services.utcnow", return_value=to_utc(after_shift)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            visitor, csrf, _ = self.phone_card(token, visitor)
+            response = visitor.post(f"/api/phone/attendance/{token}", json={"action": "Time In"}, headers={"X-CSRFToken": csrf})
+            self.assertEqual(response.status_code, 422)
+            self.assertIn("assigned shift", response.json["message"])
+        self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
+
+    def test_phone_qr_uses_configured_lan_address(self):
+        local = self.post(f"/api/qr/{self.employee_id}").json
+        self.assertFalse(local["phone_ready"])
+        self.assertIn("START_PHONE.bat", local["phone_hint"])
+        self.app.config["QR_BASE_URL"] = "http://192.168.1.20:5000"
+        lan = self.post(f"/api/qr/{self.employee_id}").json
+        self.assertTrue(lan["phone_ready"])
+        self.assertTrue(lan["url"].startswith("http://192.168.1.20:5000/verify/"))
+        self.app.config["QR_BASE_URL"] = "javascript:invalid"
+        self.assertEqual(self.post(f"/api/qr/{self.employee_id}").status_code, 400)
+
+    def test_phone_receipt_cannot_bypass_employee_deactivation(self):
+        now = datetime(2026, 11, 26, 8, 5)
+        with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
+            token = self.post(f"/api/qr/{self.employee_id}").json["token"]
+            visitor, csrf, _ = self.phone_card(token)
+            endpoint = f"/api/phone/attendance/{token}"
+            self.assertEqual(visitor.post(endpoint, json={"action": "Time In"}, headers={"X-CSRFToken": csrf}).status_code, 200)
+            self.assertEqual(self.post(f"/api/employees/{self.employee_id}/deactivate").status_code, 200)
+            self.assertEqual(visitor.get(endpoint).status_code, 410)
+            response = visitor.get(f"/verify/{token}")
+            self.assertEqual(response.status_code, 410)
+            self.assertNotIn("WF-TEST", response.get_data(as_text=True))
+            self.assertEqual(visitor.post(endpoint, json={"action": "Time Out"}, headers={"X-CSRFToken": csrf}).status_code, 422)
+            record = db.session.scalar(select(Attendance).where(Attendance.employee_id == self.employee_id))
+            self.assertIsNone(record.time_out)
+
     def test_payroll_reference_and_non_finite_input(self):
         response = self.post("/api/payroll/preview", self.payroll_data())
         self.assertEqual(response.status_code, 200, response.json)

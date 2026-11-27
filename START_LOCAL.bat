@@ -25,7 +25,7 @@ echo Open http://127.0.0.1:5000 in your browser.
 echo.
 echo Keep this window open. Press Ctrl+C to stop the local server.
 echo.
-".venv\Scripts\python.exe" run.py
+".venv\Scripts\python.exe" run.py %*
 if errorlevel 1 goto :failed
 exit /b 0
 :failed

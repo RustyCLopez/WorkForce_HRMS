@@ -39,6 +39,7 @@ def create_app(test_config=None):
         MAX_CONTENT_LENGTH=4 * 1024 * 1024,
         QR_EXPIRY_SECONDS=int(os.getenv("QR_EXPIRY_SECONDS", "300")),
         SCAN_COOLDOWN_SECONDS=int(os.getenv("SCAN_COOLDOWN_SECONDS", "60")),
+        QR_BASE_URL=os.getenv("QR_BASE_URL", ""),
     )
     if test_config:
         app.config.update(test_config)
@@ -89,6 +90,9 @@ def create_app(test_config=None):
     def security_headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
+        if request.path.startswith(("/verify/", "/api/phone/")):
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "

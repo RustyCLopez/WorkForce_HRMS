@@ -1,0 +1,99 @@
+"use strict";
+
+(() => {
+  const panel = document.getElementById("phone-attendance");
+  if (!panel) return;
+  const node = id => document.getElementById(id);
+  const form = node("phone-attendance-form");
+  const buttons = [...form.querySelectorAll('button[name="action"]')];
+  let state = JSON.parse(panel.dataset.state);
+  let sending = false;
+  let refreshing = false;
+  let serverOffset = 0;
+  let requestVersion = 0;
+  const timeFormat = new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
+  const dateFormat = new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", weekday: "long", day: "numeric", month: "long", year: "numeric" });
+
+  function message(text, error = false) {
+    node("phone-result").textContent = text;
+    node("phone-result").classList.toggle("is-error", error);
+  }
+
+  function render(next) {
+    state = next;
+    serverOffset = Date.parse(state.server_time) - Date.now();
+    node("phone-status").textContent = state.status;
+    node("phone-status").classList.toggle("is-complete", state.status === "Shift completed");
+    node("phone-shift-name").textContent = state.shift_name;
+    node("phone-shift-date").textContent = state.date_label;
+    node("phone-next-note").textContent = state.message;
+    for (const key of ["time_in", "time_out"]) {
+      node(`phone-${key}`).textContent = state[`${key}_label`];
+      node(`phone-${key}-date`).textContent = state[`${key}_date`];
+      if (state[key]) node(`phone-${key}`).dateTime = state[key];
+      else node(`phone-${key}`).removeAttribute("datetime");
+    }
+    for (const button of buttons) {
+      button.disabled = sending || !(button.value === "Time In" ? state.can_time_in : state.can_time_out);
+    }
+    updateClock();
+  }
+
+  function updateClock() {
+    const now = new Date(Date.now() + serverOffset);
+    node("phone-clock").textContent = timeFormat.format(now);
+    node("phone-clock").dateTime = now.toISOString();
+    node("phone-clock-date").textContent = dateFormat.format(now);
+  }
+
+  async function request(method, data) {
+    const version = ++requestVersion;
+    const response = await fetch(panel.dataset.endpoint, {
+      method, credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": document.querySelector('meta[name="csrf-token"]').content },
+      ...(data ? { body: JSON.stringify(data) } : {}),
+    });
+    const result = await response.json().catch(() => ({ error: "Unable to read the response. Refresh this page and try again." }));
+    if (result.state && version === requestVersion) render(result.state);
+    if (!response.ok) {
+      if (response.status === 410 && version === requestVersion) {
+        render({ ...state, qr_ready: false, can_time_in: false, can_time_out: false, message: result.error });
+      }
+      throw new Error(result.error || result.message || "Attendance could not be saved. Try again.");
+    }
+    return result;
+  }
+
+  async function refresh(manual = false) {
+    if (refreshing || sending || document.hidden || (!manual && !state.qr_ready)) return;
+    refreshing = true;
+    try {
+      await request("GET");
+      if (manual) message("Attendance is up to date.");
+    } catch (error) { message(error.message, true); }
+    finally { refreshing = false; }
+  }
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (sending || !event.submitter || event.submitter.disabled) return;
+    const action = event.submitter.value;
+    sending = true;
+    render(state);
+    message(`Saving ${action}…`);
+    try {
+      const result = await request("POST", { action });
+      message(`${result.outcome} recorded successfully. Saved to WorkForce.`);
+    } catch (error) { message(error.message, true); }
+    finally {
+      sending = false;
+      render(state);
+      refresh();
+    }
+  });
+  node("phone-refresh").addEventListener("click", () => refresh(true));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(true); });
+  render(state);
+  setInterval(updateClock, 1000);
+  setInterval(refresh, 5000);
+})();
