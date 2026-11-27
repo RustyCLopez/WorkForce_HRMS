@@ -1,4 +1,4 @@
-"""Find an address for a deliberate local-network phone test."""
+"""Find the computer's address for same-network phone attendance."""
 import ipaddress
 import socket
 

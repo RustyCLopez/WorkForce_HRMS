@@ -1,2 +1,2 @@
 @echo off
-call "%~dp0START_LOCAL.bat"
+call "%~dp0START_LOCAL.bat" %*

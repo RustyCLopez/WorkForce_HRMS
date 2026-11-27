@@ -4,7 +4,7 @@ A local Flask application with the approved SmartHR-inspired orange-and-white in
 
 ## Run WorkForce
 
-Start MySQL in XAMPP, double-click **START_LOCAL.bat** or **START_MYSQL.bat**, keep its terminal open, and visit **http://127.0.0.1:5000**. Both launchers run the same configured MySQL application. The launcher creates a virtual environment and installs requirements if needed. Python 3.11 or newer is required. This development session was tested with Python 3.14.
+Start MySQL in XAMPP, double-click **START_LOCAL.bat**, **START_MYSQL.bat**, or **START_PHONE.bat**, and keep its terminal open. All launchers enable phone attendance on the local network and print the computer's Wi-Fi/Ethernet URL. Open that printed address on the computer and phone; **http://127.0.0.1:5000** also works on the computer. The launcher creates a virtual environment and installs requirements if needed. Python 3.11 or newer is required. This development session was tested with Python 3.14.
 
 Sign in using the account provided during setup. Super Admins create HR accounts in Settings and employee portal accounts through the directory. The login screen does not display account credentials. Application records are stored in the MySQL database configured in the private `.env` file. Isolated SQLite fixtures are used only by the automated test suite.
 
@@ -16,7 +16,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe run.py
 ```
 
-Press **Ctrl+C** in the server window to stop. If port 5000 is already in use, use `run.py --port 5001` and open port 5001 instead. The application binds to this computer only by default.
+Press **Ctrl+C** in the server window to stop. If port 5000 is already in use, use `run.py --port 5001` and open port 5001 instead. Startup detects the LAN address and binds to the local network by default. Use `run.py --local-only` for computer-only use without phone QR. If the computer is offline, connect to Wi-Fi or explicitly use that computer-only option.
 
 The launcher checks MySQL connectivity, applies the included Alembic migrations, then checks the application tables before starting the web server. Existing records are preserved; the photo migration adds a nullable account photo and copies any existing linked employee photo. If it reports that the database is unavailable, start MySQL in XAMPP and launch WorkForce again. If MySQL stops while the app is open, WorkForce displays a database connection message with a retry action and returns HTTP 503. Start MySQL, then choose **Try again**. This preserves your session and records. The same check can be run manually with `.\.venv\Scripts\python.exe -m flask --app app check-db`.
 
@@ -68,15 +68,15 @@ The local launcher runs one threaded Flask process. The commit broker is process
 ### Phone testing on your own network
 
 1. Start MySQL in XAMPP. Connect the computer and phone to the same trusted Wi-Fi network.
-2. Stop any existing WorkForce terminal with Ctrl+C, then double-click **START_PHONE.bat**. It checks MySQL, detects the computer's LAN IPv4 address, and uses that address for QR links. Keep the terminal open. This does not deploy the application or change `.env` or firewall rules.
+2. Stop any existing WorkForce terminal with Ctrl+C, then double-click **START_PHONE.bat** (the other launchers also support phones by default). It checks MySQL, detects the computer's LAN IPv4 address, and uses that address for QR links. Keep the terminal open. This does not deploy the application or change `.env` or firewall rules.
 3. Open `http://127.0.0.1:5000` on the computer and sign in as HR or Super Admin. Open **Attendance → Phone attendance QR**, select the employee, and choose **Generate phone QR**.
 4. Scan the QR with the phone's normal camera and open its link. The phone displays the employee photo/initials, name, employee number, department, position, assigned shift, and recorded Time In / Time Out with their Philippine calendar dates.
 5. Choose the available **Time In** or **Time Out** button. Opening the link alone does not record attendance. The server saves its own timestamp to MySQL; phone-submitted dates, employee IDs, and times cannot override it. A success message and the saved time appear on the phone. Connected system screens receive the update through the live connection as soon as the transaction commits.
 6. Generate and scan a fresh QR for the next action. Each code expires after 5 minutes by default and is consumed only after a successful attendance action. A repeated tap cannot turn Time In into Time Out. The original phone can refresh its saved receipt for up to an hour; the consumed QR cannot record another action. Cooldown, shift hours, approved leave, inactive employees, and finalized payroll restrictions also apply to phone attendance.
 
-If Windows asks for Python network access, allow it on your trusted **Private** network. Guest Wi-Fi or client isolation can prevent the phone from reaching the computer. Check that the phone can open the LAN address printed in the terminal. If the computer has multiple network adapters, run `run.py --lan --lan-ip YOUR-WIFI-IP`; `--port 5001` is also supported. Restart phone mode and generate new QR links after changing networks. The ordinary local launchers retain computer-only defaults and show a phone setup hint if a QR points to loopback.
+If Windows asks for Python network access, allow it on your trusted **Private** network. Guest Wi-Fi or client isolation can prevent the phone from reaching the computer. Check that the phone can open the LAN address printed in the terminal. If the computer has multiple network adapters, run `run.py --lan-ip YOUR-WIFI-IP`; `--port 5001` is also supported. Restart and generate new QR links after changing networks. The QR panel shows its phone address. An old QR containing `127.0.0.1` cannot work on a phone: refresh the computer's page and generate a fresh QR. The API now rejects loopback, unspecified, and link-local QR addresses before creating a code or revoking an existing one.
 
-Equivalent command: `.\.venv\Scripts\python.exe run.py --lan`. For a manually configured LAN run, `QR_BASE_URL` in `.env` and `run.py --host 0.0.0.0` remain supported. An embedded webcam decoder is unnecessary for this flow: the phone camera opens the signed attendance link.
+Equivalent command: `.\.venv\Scripts\python.exe run.py` (`--lan` remains supported). For a manually managed Flask server, configure `QR_BASE_URL` to the computer's reachable LAN URL and bind Flask to `0.0.0.0`. When `QR_BASE_URL` is blank, a request through the LAN URL can use that request address; a request through localhost is rejected. An embedded webcam decoder is unnecessary for this flow: the phone camera opens the signed attendance link.
 
 Phone Time In, Time Out, server timestamps, and visibility in the HR roster have been verified against XAMPP MySQL using temporary records in an outer transaction. All test changes were rolled back. A physical phone scan and Wi-Fi/firewall reachability still need confirmation on your devices.
 

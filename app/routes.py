@@ -4,6 +4,7 @@ import io
 import ipaddress
 import json
 import re
+import socket
 from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -446,26 +447,42 @@ def remove_profile_photo():
 @login_required
 def qr_issue(employee_id):
     employee = accessible_employee(employee_id)
-    base = current_app.config["QR_BASE_URL"].rstrip("/")
-    if base:
-        parsed = urlparse(base)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            abort(400, "Configure QR_BASE_URL as your computer's HTTP or HTTPS address.")
-    token, expiry = issue_qr(employee)
-    url = base + url_for("web.verify_qr", token=token) if base else url_for("web.verify_qr", token=token, _external=True)
-    host = urlparse(url).hostname
+    base = (current_app.config["QR_BASE_URL"] or "").strip().rstrip("/")
+    # Validate before issuing/revoking any token. A phone treats localhost as
+    # itself, even when the QR was generated on the computer.
+    try:
+        parsed = urlparse(base or request.host_url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+        if parsed.scheme not in {"http", "https"} or not host or parsed.username or parsed.password or parsed.query or parsed.fragment or port == 0:
+            raise ValueError("Invalid QR base URL")
+    except ValueError:
+        abort(400, "Configure QR_BASE_URL as your computer's HTTP or HTTPS address.")
     try:
         address = ipaddress.ip_address(host)
-        phone_ready = not (address.is_loopback or address.is_unspecified)
     except ValueError:
-        phone_ready = host != "localhost"
+        try:
+            # Browsers also accept short/hex IPv4 forms such as 127.1.
+            # inet_aton parses addresses only; it performs no DNS lookup.
+            address = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            address = None
+    if address is not None:
+        address = getattr(address, "ipv4_mapped", None) or address
+        phone_ready = not (address.is_loopback or address.is_unspecified or address.is_link_local or address.is_multicast)
+    else:
+        phone_ready = host != "localhost" and not host.endswith(".localhost")
+    if not phone_ready:
+        abort(409, "This QR address cannot be opened from a phone. Stop the WorkForce server, start START_PHONE.bat, then generate a fresh QR. Connect both devices to the same Wi-Fi.")
+    token, expiry = issue_qr(employee)
+    url = base + url_for("web.verify_qr", token=token) if base else url_for("web.verify_qr", token=token, _external=True)
     image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=6, border=4)
     output = io.BytesIO()
     image.save(output)
     return jsonify(token=token, url=url, image="data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode(),
                    expires_in=current_app.config["QR_EXPIRY_SECONDS"], expires_at=expiry.isoformat() + "Z",
-                   phone_ready=phone_ready,
-                   phone_hint="Scan with your phone camera to open your ID and Time In / Time Out." if phone_ready else "For phone scanning, start START_PHONE.bat, then generate a fresh QR.")
+                   phone_ready=True,
+                   phone_hint="Connect to the same Wi-Fi, then scan with your phone camera to open your ID and Time In / Time Out.")
 
 
 @web.post("/api/scan")

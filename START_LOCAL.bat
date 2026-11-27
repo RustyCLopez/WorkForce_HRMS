@@ -25,7 +25,7 @@ if errorlevel 1 goto :failed
 if errorlevel 1 goto :failed
 echo.
 echo WorkForce - Human Resource Management System
-echo Open http://127.0.0.1:5000 in your browser.
+echo Use the phone address printed below on devices connected to the same Wi-Fi.
 echo.
 echo Keep this window open. Press Ctrl+C to stop the local server.
 echo.

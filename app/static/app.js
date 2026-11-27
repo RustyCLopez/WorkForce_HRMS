@@ -167,6 +167,7 @@ async function renderQR(employeeId, personal = false) {
   clearInterval(qrTimer);
   try {
     const result = await api(`/api/qr/${employeeId}`);
+    if (!result.phone_ready) throw new Error("This QR points to a computer-only address. Start START_PHONE.bat, refresh this page, and generate a fresh QR.");
     const image = make("img");
     image.src = result.image;
     image.alt = "Employee attendance QR code";
@@ -178,9 +179,10 @@ async function renderQR(employeeId, personal = false) {
       catch { const input = make("input"); input.value = result.url; input.readOnly = true; container.append(input); input.select(); }
     });
     const hint = make("p", "phone-qr-hint" + (result.phone_ready ? "" : " needs-lan"), result.phone_hint);
+    const address = make("p", "phone-qr-hint", `Phone address: ${new URL(result.url).origin}`);
     const open = make("a", "button secondary small-button", "Open ID & attendance");
     open.href = result.url; open.target = "_blank"; open.rel = "noreferrer";
-    container.replaceChildren(image, countdown, hint, open, copy);
+    container.replaceChildren(image, countdown, hint, address, open, copy);
     if (personal) {
       const refresh = make("button", "text-button", "Generate a fresh QR");
       refresh.type = "button";

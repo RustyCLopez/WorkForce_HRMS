@@ -31,7 +31,7 @@ class IsolatedRequestClient(FlaskClient):
 class WorkForceTests(unittest.TestCase):
     def setUp(self):
         self.app = create_app({"TESTING": True, "SECRET_KEY": "testing-key-with-at-least-32-characters",
-            "SQLALCHEMY_DATABASE_URI": "sqlite://"})
+            "SQLALCHEMY_DATABASE_URI": "sqlite://", "QR_BASE_URL": "http://192.168.1.20:5000"})
         self.context = self.app.app_context()
         self.context.push()
         self.app.test_client_class = IsolatedRequestClient
@@ -402,15 +402,46 @@ class WorkForceTests(unittest.TestCase):
         self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
 
     def test_phone_qr_uses_configured_lan_address(self):
-        local = self.post(f"/api/qr/{self.employee_id}").json
-        self.assertFalse(local["phone_ready"])
-        self.assertIn("START_PHONE.bat", local["phone_hint"])
-        self.app.config["QR_BASE_URL"] = "http://192.168.1.20:5000"
         lan = self.post(f"/api/qr/{self.employee_id}").json
         self.assertTrue(lan["phone_ready"])
         self.assertTrue(lan["url"].startswith("http://192.168.1.20:5000/verify/"))
-        self.app.config["QR_BASE_URL"] = "javascript:invalid"
-        self.assertEqual(self.post(f"/api/qr/{self.employee_id}").status_code, 400)
+
+    def test_phone_qr_rejects_local_addresses_without_revoking_existing_code(self):
+        self.post(f"/api/qr/{self.employee_id}")
+        issued = db.session.scalar(select(QRToken).where(QRToken.employee_id == self.employee_id))
+        for base in ["", "http://127.0.0.1:5000", "http://127.5.6.7:5000", "http://127.1:5000",
+                     "http://2130706433:5000", "http://0x7f000001:5000", "http://LOCALHOST.:5000",
+                     "http://test.localhost:5000", "http://0.0.0.0:5000", "http://[::1]:5000",
+                     "http://[::ffff:127.0.0.1]:5000", "http://169.254.1.2:5000"]:
+            with self.subTest(base=base):
+                self.app.config["QR_BASE_URL"] = base
+                response = self.post(f"/api/qr/{self.employee_id}")
+                self.assertEqual(response.status_code, 409)
+                self.assertIn("START_PHONE.bat", response.json["error"])
+                self.assertNotIn("image", response.json)
+                self.assertFalse(issued.revoked)
+                self.assertEqual(db.session.query(QRToken).filter_by(employee_id=self.employee_id).count(), 1)
+
+    def test_phone_qr_invalid_base_is_a_validation_error(self):
+        for base in ["javascript:invalid", "http://[broken", "http://192.168.1.20:bad",
+                     "http://192.168.1.20:65536", "http://192.168.1.20:0", "http://user:password@192.168.1.20",
+                     "http://192.168.1.20?next=other", "http://192.168.1.20#fragment"]:
+            with self.subTest(base=base):
+                self.app.config["QR_BASE_URL"] = base
+                response = self.post(f"/api/qr/{self.employee_id}")
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(db.session.query(QRToken).filter_by(employee_id=self.employee_id).count(), 0)
+
+    def test_phone_qr_can_use_the_lan_request_address_without_configuration(self):
+        self.app.config["QR_BASE_URL"] = ""
+        csrf = self.csrf()
+        cookie = self.client.get_cookie("session")
+        self.client.set_cookie("session", cookie.value, domain="192.168.1.20")
+        response = self.client.post(f"/api/qr/{self.employee_id}", json={},
+            base_url="http://192.168.1.20:5001", headers={"X-CSRFToken": csrf})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["phone_ready"])
+        self.assertTrue(response.json["url"].startswith("http://192.168.1.20:5001/verify/"))
 
     def test_phone_receipt_cannot_bypass_employee_deactivation(self):
         now = datetime(2026, 11, 26, 8, 5)

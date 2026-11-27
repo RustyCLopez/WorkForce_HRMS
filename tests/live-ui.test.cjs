@@ -167,3 +167,30 @@ test("an open payroll preview recalculates after live changes while retaining it
   assert.match(window.document.getElementById("pay-net").textContent, /43,210/);
   assert.equal(window.document.getElementById("save-payroll").disabled, false);
 });
+
+test("phone QR hides a computer-only link from an older server and shows the valid LAN address", async t => {
+  const { window } = setup(t);
+  await window.WorkForceLive.refresh();
+  const button = window.document.createElement("button");
+  button.dataset.personalQr = "1";
+  window.document.body.append(button);
+  const result = { phone_ready: false, url: "http://127.0.0.1:5000/verify/old-token",
+    image: "data:image/svg+xml;base64,PHN2Zy8+", expires_at: new Date(Date.now() + 300000).toISOString(),
+    phone_hint: "Scan with your phone camera." };
+  const originalFetch = window.fetch;
+  window.fetch = async (url, options) => String(url) === "/api/qr/1"
+    ? { ok: true, json: async () => result } : originalFetch(url, options);
+  button.click();
+  await delay(10);
+  const container = window.document.getElementById("personal-qr");
+  assert.equal(container.querySelector("img"), null);
+  assert.equal(container.querySelector("a"), null);
+  assert.match(container.textContent, /START_PHONE.bat/);
+  result.phone_ready = true;
+  result.url = "http://192.168.1.20:5001/verify/new-token";
+  button.click();
+  await delay(10);
+  assert.ok(container.querySelector("img"));
+  assert.equal(container.querySelector("a").href, result.url);
+  assert.match(container.textContent, /Phone address: http:\/\/192\.168\.1\.20:5001/);
+});
