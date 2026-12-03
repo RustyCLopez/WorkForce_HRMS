@@ -225,7 +225,7 @@ test("live changes retain table scroll and expanded details on their original re
 
 test("live headers and all pending counters change without a page reload", async t => {
   const { window, state } = setup(t);
-  window.document.body.insertAdjacentHTML("beforeend", '<time id="workspace-date"></time><span id="workspace-year"></span><span data-count="pending_requests"></span>');
+  window.document.body.insertAdjacentHTML("beforeend", '<time id="workspace-date"></time><span id="workspace-year"></span><span class="nav-count" data-count="pending_requests"></span>');
   state.today = "2027-01-01"; state.date_label = "01 Jan 2027"; state.year = 2027;
   state.counts.pending = 4; state.counts.pending_requests = 3;
   await window.WorkForceLive.refresh();
@@ -247,6 +247,27 @@ test("continuous server changes do not postpone visible updates indefinitely", a
   await delay(140);
   assert.match(window.document.getElementById("live-content").textContent, /Visible while more changes/);
   clearInterval(timer);
+});
+
+test("late arrivals remain present and corrected zero counts stay visible", async t => {
+  const { window, state, FakeEventSource } = setup(t);
+  state.html = '<section id="late-employees"><strong data-count="present">0</strong><strong data-count="late">0</strong><div id="late-list"></div></section>';
+  state.counts.present = 0; state.counts.late = 0;
+  await window.WorkForceLive.refresh();
+  assert.equal(window.document.querySelector('[data-count="late"]').hidden, false);
+  state.html = state.html.replace('<div id="late-list"></div>', '<div id="late-list">Employee WF-LATE-1 · Present · Late · 20 min 30 sec</div>');
+  state.counts.present = 1; state.counts.late = 1;
+  FakeEventSource.instances.at(-1).emit("change");
+  await delay(100);
+  assert.equal(window.document.querySelector('[data-count="present"]').textContent, "1");
+  assert.match(window.document.getElementById("late-list").textContent, /Present.*Late.*20 min 30 sec/);
+  state.html = state.html.replace(/<div id="late-list">.*?<\/div>/, '<div id="late-list">No late arrivals</div>');
+  state.counts.late = 0;
+  FakeEventSource.instances.at(-1).emit("change");
+  await delay(100);
+  assert.equal(window.document.querySelector('[data-count="present"]').textContent, "1");
+  assert.equal(window.document.querySelector('[data-count="late"]').textContent, "0");
+  assert.equal(window.document.querySelector('[data-count="late"]').hidden, false);
 });
 
 test("a view skipped while saving is applied after the form becomes idle", async t => {
@@ -349,7 +370,7 @@ test("phone QR hides a computer-only link from an older server and shows the val
 test("phone attendance enables the valid action after a live schedule change and explains disabled actions", async t => {
   const dom = new JSDOM(`<!doctype html><head><meta name="csrf-token" content="phone-csrf"></head><body>
     <section id="phone-attendance" data-endpoint="/api/phone/attendance/token" data-events="/api/phone/events/token">
-      <span id="phone-status"></span><span id="phone-shift-name"></span><span id="phone-shift-date"></span>
+      <span id="phone-status"></span><p id="phone-punctuality"></p><span id="phone-shift-name"></span><span id="phone-shift-date"></span>
       <p id="phone-shift-window"></p><p id="phone-next-note"></p><p id="phone-action-help"></p>
       <time id="phone-clock"></time><span id="phone-clock-date"></span>
       <time id="phone-time_in"></time><span id="phone-time_in-date"></span>
@@ -360,7 +381,7 @@ test("phone attendance enables the valid action after a live schedule change and
   t.after(() => dom.window.close());
   const { window } = dom;
   const state = { status: "Time In unavailable", shift_name: "Morning", date_label: "26 Nov 2026",
-    shift_window_label: "08:00 AM - 05:00 PM PHT", message: "Your assigned shift ended. Time In is closed.",
+    shift_window_label: "08:00 AM - 05:00 PM PHT", message: "Time In opens at 06:00 AM for your assigned shift.",
     action_help: "Record Time In first.", server_time: new Date().toISOString(),
     can_time_in: false, can_time_out: false, time_in: null, time_out: null,
     time_in_label: "Not recorded", time_out_label: "Not recorded", time_in_date: "", time_out_date: "" };
@@ -389,12 +410,13 @@ test("phone attendance enables the valid action after a live schedule change and
   assert.match(window.document.getElementById("phone-shift-window").textContent, /01:00 PM - 10:00 PM/);
   assert.equal(window.document.getElementById("phone-next-note").classList.contains("is-unavailable"), false);
   Object.assign(state, { status: "On duty", can_time_in: false, can_time_out: true,
-    action_help: "Tap Time Out to finish your shift." });
+    action_help: "Tap Time Out to finish your shift.", presence_status: "Present", punctuality_status: "Late", late_label: "80 min 30 sec" });
   PhoneEventSource.current.emit("change");
   await delay(10);
   assert.equal(timeIn.disabled, true);
   assert.equal(timeOut.disabled, false);
   assert.match(window.document.getElementById("phone-action-help").textContent, /Tap Time Out/);
+  assert.match(window.document.getElementById("phone-punctuality").textContent, /Present.*Late.*80 min 30 sec/);
 });
 
 test("mobile navigation closes with Escape and restores focus without leaving the workspace inert", async t => {

@@ -16,7 +16,7 @@ from flask import Blueprint, abort, current_app, flash, jsonify, redirect, rende
 from flask_login import current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import generate_csrf
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import joinedload
 from werkzeug.datastructures import MultiDict
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -153,7 +153,13 @@ def dashboard_data():
     active = [e for e in employees if e.status == "Active"]
     day = local_date()
     prime_shift_cache(active, day, day)
-    records = db.session.scalars(owned_query(Attendance).where(Attendance.shift_date == day)).all()
+    midnight = to_utc(datetime.combine(day, datetime.min.time()))
+    tomorrow = midnight + timedelta(days=1)
+    records = db.session.scalars(owned_query(Attendance).where(or_(Attendance.shift_date == day,
+        and_(Attendance.shift_date == day - timedelta(days=1), or_(
+            Attendance.time_in.between(midnight, tomorrow - timedelta(seconds=1)),
+            Attendance.time_out.between(midnight, tomorrow - timedelta(seconds=1)),
+            and_(Attendance.time_out.is_(None), Attendance.time_in >= utcnow() - timedelta(hours=24))))))).all()
     leaves = db.session.scalars(owned_query(LeaveRequest).where(LeaveRequest.status == "Approved",
         LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day)).all()
     absent = 0
@@ -165,9 +171,11 @@ def dashboard_data():
             start, _ = shift_window(shift, day)
             if local_now() > start + timedelta(minutes=shift.grace_minutes):
                 absent += 1
-    counts = {"employees": len(employees), "active": len(active), "present": len(records),
-        "late": sum(r.status == "Late" for r in records), "absent": absent, "leave": len(on_leave),
-        "clocked_out": sum(r.time_out is not None for r in records)}
+    late_records = [r for r in records if r.presence_status == "Present" and r.punctuality_status == "Late"]
+    counts = {"employees": len(employees), "active": len(active),
+        "present": len({r.employee_id for r in records if r.presence_status == "Present"}),
+        "late": len({r.employee_id for r in late_records}), "absent": absent, "leave": len(on_leave),
+        "clocked_out": len({r.employee_id for r in records if r.time_out is not None})}
     if current_user.is_hr:
         counts.update(pending_counts())
     departments = Counter(e.department for e in active)
@@ -176,7 +184,8 @@ def dashboard_data():
     return {"counts": counts, "departments": departments, "recent_scans": latest_scans,
             "recent_leaves": db.session.scalars(owned_query(LeaveRequest).order_by(LeaveRequest.id.desc()).limit(4)).all(),
             "payroll_total": sum(p.figures["net"] for p in payrolls), "payroll_count": len(payrolls),
-            "active_employees": active, "today_records": records}
+            "active_employees": active, "today_records": records,
+            "late_records": sorted(late_records, key=lambda record: record.time_in, reverse=True)}
 
 
 def attendance_context(day, q="", status=""):
@@ -197,7 +206,8 @@ def attendance_context(day, q="", status=""):
         state = "On Leave" if employee.id in leave_ids else "Absent" if local_now() > start + timedelta(minutes=shift.grace_minutes) else "Scheduled"
         if not status or status == state:
             missing.append({"employee": employee, "shift": shift, "status": state})
-    return {"records": [r for r in records if (not q or q.lower() in r.employee.name.lower()) and (not status or status == r.status)], "unrecorded": missing}
+    return {"records": [r for r in records if (not q or q.lower() in r.employee.name.lower()) and
+        (not status or status == r.status or status == r.presence_status or status == r.punctuality_status)], "unrecorded": missing}
 
 
 @web.get("/")
@@ -823,7 +833,7 @@ def report_records(kind):
         return ["Employee ID", "Name", "Department", "Position", "Status", "Hired"], rows
     if kind == "attendance":
         records = db.session.scalars(select(Attendance).where(Attendance.shift_date.between(start, end)).order_by(Attendance.shift_date.desc())).all()
-        return ["Employee", "Date", "Time In", "Time Out", "Status", "Worked hours"], [[r.employee.name, str(r.shift_date), local_time(r.time_in), local_time(r.time_out), r.status, f"{r.worked_minutes / 60:.2f}"] for r in records]
+        return ["Employee", "Date", "Time In", "Time Out", "Status", "Presence", "Punctuality", "Late min", "Worked hours"], [[r.employee.name, str(r.shift_date), local_time(r.time_in, "%I:%M:%S %p"), local_time(r.time_out, "%I:%M:%S %p"), r.status, r.presence_status, r.punctuality_status, str(r.late_minutes), f"{r.worked_minutes / 60:.2f}"] for r in records]
     if kind == "leave":
         records = db.session.scalars(select(LeaveRequest).where(LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start)).all()
         return ["Employee", "Type", "Start", "End", "Days", "Status"], [[r.employee.name, r.kind, str(r.starts_on), str(r.ends_on), r.days, r.status] for r in records]
@@ -892,7 +902,7 @@ def save_rates():
     money(policy["workdays_per_month"], "workdays per month", minimum=1, maximum=31)
     money(policy["hours_per_day"], "hours per workday", minimum=1, maximum=24)
     money(policy["ordinary_ot_multiplier"], "ordinary overtime multiplier", minimum=1, maximum=5)
-    for key in ["deduct_absences", "deduct_unpaid_leave"]:
+    for key in ["deduct_lateness", "deduct_undertime", "deduct_absences", "deduct_unpaid_leave"]:
         if not isinstance(policy[key], bool):
             abort(400, "Deduction policies must be true or false.")
     if effective <= date(1900, 1, 1):

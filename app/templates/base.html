@@ -10,11 +10,11 @@
   <title>{{ title|default('Welcome') }} · WorkForce</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='4') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='5') }}">
   <script src="{{ url_for('static', filename='vendor/morphdom-2.7.8.min.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='app.js', v='4') }}" defer></script>
-  <script src="{{ url_for('static', filename='live.js', v='4') }}" defer></script>
-  <script src="{{ url_for('static', filename='workspace.js', v='4') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js', v='5') }}" defer></script>
+  <script src="{{ url_for('static', filename='live.js', v='5') }}" defer></script>
+  <script src="{{ url_for('static', filename='workspace.js', v='5') }}" defer></script>
 </head>
 <body data-role="{{ current_user.role if not database_unavailable and not rendering_error and current_user.is_authenticated else '' }}" data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
 {% block layout %}

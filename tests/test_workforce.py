@@ -339,7 +339,7 @@ class WorkForceTests(unittest.TestCase):
             self.assertEqual(visitor.get("/api/snapshot").status_code, 401)
             roster = self.client.get("/api/attendance/live?date=2026-11-26").json["html"]
             self.assertIn("Test Person", roster)
-            self.assertIn("08:05 AM", roster)
+            self.assertIn("08:05:00 AM", roster)
         during_cooldown = now + timedelta(seconds=30)
         with patch("app.services.local_now", return_value=during_cooldown), patch("app.services.utcnow", return_value=to_utc(during_cooldown)):
             token = self.post(f"/api/qr/{self.employee_id}").json["token"]
@@ -417,8 +417,8 @@ class WorkForceTests(unittest.TestCase):
             self.assertIn("approved leave", response.json["message"])
             leave.status = "Rejected"
             db.session.commit()
-        after_shift = now.replace(hour=20)
-        with patch("app.services.local_now", return_value=after_shift), patch("app.services.utcnow", return_value=to_utc(after_shift)):
+        before_shift = now.replace(hour=5)
+        with patch("app.services.local_now", return_value=before_shift), patch("app.services.utcnow", return_value=to_utc(before_shift)):
             token = self.post(f"/api/qr/{self.employee_id}").json["token"]
             visitor, csrf, _ = self.phone_card(token, visitor)
             response = visitor.post(f"/api/phone/attendance/{token}", json={"action": "Time In"}, headers={"X-CSRFToken": csrf})
@@ -426,19 +426,17 @@ class WorkForceTests(unittest.TestCase):
             self.assertIn("assigned shift", response.json["message"])
         self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
 
-    def test_phone_explains_shift_window_and_enables_time_in_after_dated_assignment(self):
+    def test_phone_allows_late_time_in_and_uses_dated_assignment(self):
         now = datetime(2026, 11, 26, 19, 27)
         with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
             token = self.post(f"/api/qr/{self.employee_id}").json["token"]
             visitor, _, html = self.phone_card(token)
             endpoint = f"/api/phone/attendance/{token}"
             state = visitor.get(endpoint).json["state"]
-            self.assertEqual(state["status"], "Time In unavailable")
+            self.assertEqual(state["status"], "Awaiting Time In")
             self.assertEqual(state["shift_window_label"], "08:00 AM - 05:00 PM PHT")
-            self.assertIn("05:00 PM", state["message"])
-            self.assertIn("Time In is closed", state["message"])
             self.assertIn('id="phone-shift-window"', html)
-            self.assertFalse(state["can_time_in"])
+            self.assertTrue(state["can_time_in"])
             afternoon = db.session.scalar(select(Shift).where(Shift.name == "Afternoon"))
             assigned = self.post("/api/schedules", {"employee_id": self.employee_id, "shift_id": afternoon.id,
                 "starts_on": "2026-11-26", "ends_on": "2026-11-26"})
@@ -456,7 +454,7 @@ class WorkForceTests(unittest.TestCase):
         for now, allowed, phrase in [(datetime(2026, 11, 26, 5, 59), False, "Time In opens"),
                                      (datetime(2026, 11, 26, 6), True, "Confirm your identity"),
                                      (datetime(2026, 11, 26, 17), True, "Confirm your identity"),
-                                     (datetime(2026, 11, 26, 17, 0, 1), False, "Time In is closed")]:
+                                     (datetime(2026, 11, 26, 17, 0, 1), True, "Confirm your identity")]:
             with self.subTest(now=now), patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
                 token = self.post(f"/api/qr/{self.employee_id}").json["token"]
                 visitor, _, _ = self.phone_card(token)

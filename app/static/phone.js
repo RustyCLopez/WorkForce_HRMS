@@ -31,6 +31,13 @@
     serverOffset = Date.parse(state.server_time) - Date.now();
     node("phone-status").textContent = state.status;
     node("phone-status").classList.toggle("is-complete", state.status === "Shift completed");
+    const punctuality = node("phone-punctuality");
+    if (punctuality) {
+      punctuality.textContent = state.presence_status === "Present"
+        ? `${state.presence_status} · ${state.punctuality_status}${state.punctuality_status === "Late" ? ` · ${state.late_label} late` : ""}`
+        : `${state.grace_minutes || 0} min grace. Late arrivals can still record Time In.`;
+      punctuality.classList.toggle("is-late", state.punctuality_status === "Late");
+    }
     node("phone-shift-name").textContent = state.shift_name;
     node("phone-shift-date").textContent = state.date_label;
     const shiftWindow = node("phone-shift-window");

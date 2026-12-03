@@ -1,0 +1,12 @@
+{% from 'macros.html' import avatar, attendance_badges, empty %}
+<section class="card late-employees-card" id="late-employees" aria-labelledby="late-employees-title">
+  <div class="directory-heading"><div><h2 id="late-employees-title">Late Employees</h2><p>Late arrivals are present. Arrival delay is recorded separately from payroll deductions.</p></div><span class="badge late"><span data-count="late">{{ counts.late }}</span>&nbsp;late</span></div>
+  <div class="table-scroll"><table class="late-employees-table"><thead><tr><th>Employee / ID</th><th>Department</th><th>Scheduled shift</th><th>Actual Time In (PHT)</th><th>Late minutes</th><th>Attendance status</th></tr></thead>
+    <tbody>{% for r in late_records %}<tr id="late-employee-{{ r.id }}" data-late-minutes="{{ r.late_minutes }}">
+      <td><div class="person">{{ avatar(r.employee) }}<div><strong>{{ r.employee.name }}</strong><small>{{ r.employee.number }}</small></div></div></td>
+      <td>{{ r.employee.department }}</td><td>{{ r.shift.name }}<small class="block">{{ r.shift_date.strftime('%d %b') }} &middot; {{ r.shift.start.strftime('%H:%M') }} &ndash; {{ r.shift.end.strftime('%H:%M') }}</small><small class="block">{{ r.shift.grace_minutes }} min grace</small></td>
+      <td>{{ r.time_in|localtime('%d %b %Y') }}<strong class="block">{{ r.time_in|localtime('%I:%M:%S %p') }}</strong></td><td class="late-duration">{{ r.late_label }}</td><td>{{ attendance_badges(r) }}</td>
+    </tr>{% else %}<tr><td colspan="6">{{ empty('No late arrivals recorded for today. Overnight arrivals keep their original shift date.') }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="form-hint workflow-note">The grace period permits arrival without a Late flag. Once exceeded, late duration is measured from the scheduled start, to the second. Recording a late arrival does not authorize a salary deduction.</p>
+</section>

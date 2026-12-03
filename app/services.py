@@ -146,23 +146,40 @@ def attendance_day(employee, at=None):
     prev_shift = shift_for(employee, previous)
     if prev_shift and prev_shift.end <= prev_shift.start:
         start, end = shift_window(prev_shift, previous)
-        if start <= at <= end + timedelta(hours=4):
+        today_shift = shift_for(employee, at.date())
+        if today_shift and str(at.weekday()) in today_shift.weekdays.split(","):
+            today_start, _ = shift_window(today_shift, at.date())
+            if at >= end and at >= today_start - timedelta(hours=2):
+                return at.date(), today_shift
+        if start <= at < start + timedelta(hours=24):
             return previous, prev_shift
     return at.date(), shift_for(employee, at.date())
 
 
 def refresh_attendance(record):
     start, end = shift_window(record.shift, record.shift_date)
+    record.presence_status = "Present" if record.time_in else "Not recorded"
+    record.punctuality_status = "On time" if record.time_in else "Not recorded"
+    record.late_seconds = 0
+    record.late_minutes = Decimal(0)
+    record.worked_minutes = record.undertime_minutes = record.overtime_minutes = 0
     if record.time_in:
+        # MySQL DATETIME stores whole seconds. Calculate from the saved precision.
+        record.time_in = record.time_in.replace(microsecond=0)
         local_in = record.time_in + timedelta(hours=8)
-        record.late_minutes = max(0, int((local_in - start).total_seconds() // 60))
+        if local_in > start + timedelta(minutes=record.shift.grace_minutes):
+            record.punctuality_status = "Late"
+            record.late_seconds = int((local_in - start).total_seconds())
+            record.late_minutes = (Decimal(record.late_seconds) / 60).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         if record.source != "HR Adjusted":
-            record.status = "Late" if record.late_minutes > record.shift.grace_minutes else "Present"
+            record.status = "Late" if record.punctuality_status == "Late" else "Present"
     if record.time_in and record.time_out:
+        record.time_out = record.time_out.replace(microsecond=0)
         local_out = record.time_out + timedelta(hours=8)
         record.worked_minutes = max(0, int((record.time_out - record.time_in).total_seconds() // 60) - record.shift.break_minutes)
         record.undertime_minutes = max(0, int((end - local_out).total_seconds() // 60))
-        record.overtime_minutes = max(0, int((local_out - end).total_seconds() // 60))
+        record.overtime_minutes = min(record.worked_minutes,
+            max(0, int((local_out - max(end, local_in)).total_seconds() // 60)))
 
 
 def issue_qr(employee):
@@ -236,8 +253,6 @@ def attendance_position(employee, lock=False):
         opens = start - timedelta(hours=2)
         if local_now() < opens:
             outcome, detail = "Rejected", f"Time In opens on {opens:%d %b %Y at %I:%M %p} PHT for your assigned shift ({shift.name})."
-        elif local_now() > end:
-            outcome, detail = "Rejected", f"Your assigned shift ({shift.name}) ended on {end:%d %b %Y at %I:%M %p} PHT. Time In is closed. Ask HR to check your schedule if you are working different hours."
     return record, day, shift, outcome, detail
 
 
@@ -267,6 +282,12 @@ def phone_attendance_state(employee, qr_ready=True, message=None):
         "shift_date": day.isoformat(), "date_label": day.strftime("%d %b %Y"),
         "shift_name": shift.name if shift else "No shift assigned",
         "shift_window_label": window_label, "action_help": action_help,
+        "presence_status": record.presence_status if record else "Not recorded",
+        "punctuality_status": record.punctuality_status if record else "Not recorded",
+        "late_minutes": float(record.late_minutes or 0) if record else 0,
+        "late_seconds": record.late_seconds if record else 0,
+        "late_label": record.late_label if record else "0 min",
+        "grace_minutes": shift.grace_minutes if shift else 0,
         "time_in": record.time_in.isoformat() + "Z" if record and record.time_in else None,
         "time_out": record.time_out.isoformat() + "Z" if record and record.time_out else None,
         "time_in_label": local_time(record.time_in, "%I:%M:%S %p") if record and record.time_in else "Not recorded",
@@ -305,12 +326,16 @@ def record_scan(token, expected_action=None, source="QR Scan"):
                     record.time_out = utcnow()
                     outcome, detail = "Time Out", f"{employee.name} successfully clocked out."
                 refresh_attendance(record)
+                if outcome == "Time In" and record.punctuality_status == "Late":
+                    detail = f"{employee.name} clocked in. Present and Late: {record.late_label}."
                 qr.consumed_at = utcnow()
                 notify(outcome + " recorded", detail, employee=employee, hr=True)
     db.session.add(ScanLog(employee_id=employee.id if employee else None, actor_id=current_user.id if current_user.is_authenticated else None,
                            outcome=outcome, detail=detail, device=request.user_agent.string[:180]))
     db.session.commit()
-    return {"outcome": outcome, "message": detail, "success": outcome in {"Time In", "Time Out"}}
+    return {"outcome": outcome, "message": detail, "success": outcome in {"Time In", "Time Out"},
+            **({"presence_status": record.presence_status, "punctuality_status": record.punctuality_status,
+                "late_minutes": float(record.late_minutes), "late_seconds": record.late_seconds} if record else {})}
 
 
 def payroll_rates(day=None):
@@ -351,9 +376,17 @@ def compute_payroll(employee, data):
     if data.get("use_all_approved_ot") is not True and overtime_hours * 60 > Decimal(review["totals"]["approved_ot"]):
         abort(400, f"Only {available_ot:.2f} HR-approved overtime hours are available for this period.")
     hourly = basic_monthly / Decimal(str(policy["workdays_per_month"])) / Decimal(str(policy["hours_per_day"]))
-    if data.get("use_attendance"):
-        minutes = sum(record.late_minutes + record.undertime_minutes for record in records)
-        attendance_deduction = (Decimal(minutes) / 60 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    use_attendance = data.get("use_attendance", False)
+    if not isinstance(use_attendance, bool):
+        abort(400, "Choose whether to apply the authorized attendance deductions.")
+    lateness_deduction = undertime_deduction = Decimal(0)
+    if use_attendance and policy["deduct_lateness"]:
+        seconds = sum(record.late_seconds for record in records)
+        lateness_deduction = (Decimal(seconds) / 3600 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if use_attendance and policy["deduct_undertime"]:
+        minutes = sum(record.undertime_minutes for record in records)
+        undertime_deduction = (Decimal(minutes) / 60 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    attendance_deduction = lateness_deduction + undertime_deduction
     absent_days = review["totals"]["absent"] if policy["deduct_absences"] else 0
     unpaid_days = review["totals"]["unpaid"] if policy["deduct_unpaid_leave"] else 0
     day_rate = basic_monthly / Decimal(str(policy["workdays_per_month"]))
@@ -386,6 +419,7 @@ def compute_payroll(employee, data):
         "pagibig": pagibig, "taxable": taxable, "tax": tax, "other_deductions": other_deductions,
         "attendance_deduction": attendance_deduction, "total_deductions": deductions,
         "net": gross - deductions, "monthly_salary": basic_monthly, "overtime_hours": overtime_hours,
+        "lateness_deduction": lateness_deduction, "undertime_deduction": undertime_deduction,
         "absence_deduction": absence_deduction, "unpaid_leave_deduction": unpaid_deduction}
     return {**{key: float(value) for key, value in result.items()}, "rate_version": rates["version"],
             "attendance_records": len(records), "frequency": frequency,

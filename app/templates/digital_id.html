@@ -13,6 +13,7 @@
       data-events="{{ url_for('web.phone_events', token=token) }}"
       data-state="{{ attendance_state|tojson|forceescape }}">
     <div class="phone-section-heading"><h2>Your attendance</h2><span class="phone-status" id="phone-status">{{ attendance_state.status }}</span></div>
+    <p class="attendance-punctuality {{ 'is-late' if attendance_state.punctuality_status=='Late' }}" id="phone-punctuality">{% if attendance_state.presence_status=='Present' %}{{ attendance_state.presence_status }} &middot; {{ attendance_state.punctuality_status }}{% if attendance_state.punctuality_status=='Late' %} &middot; {{ attendance_state.late_label }} late{% endif %}{% else %}{{ attendance_state.grace_minutes }} min grace. Late arrivals can still record Time In.{% endif %}</p>
     <p class="phone-shift"><span id="phone-shift-name">{{ attendance_state.shift_name }}</span> · <span id="phone-shift-date">{{ attendance_state.date_label }}</span></p>
     <p class="phone-shift-window" id="phone-shift-window">{{ attendance_state.shift_window_label }}</p>
     <div class="phone-clock"><span>PHILIPPINE TIME</span><time id="phone-clock">Connecting…</time><small id="phone-clock-date"></small></div>
@@ -45,4 +46,4 @@
   <small class="id-privacy">Only basic work identity is displayed. Private records remain protected.</small>
 </main>
 {% endblock %}
-{% block dialogs %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js', v='4') }}" defer></script>{% elif employee %}<script src="{{ url_for('static', filename='id.js', v='4') }}" defer></script>{% endif %}{% endblock %}
+{% block dialogs %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js', v='5') }}" defer></script>{% elif employee %}<script src="{{ url_for('static', filename='id.js', v='5') }}" defer></script>{% endif %}{% endblock %}

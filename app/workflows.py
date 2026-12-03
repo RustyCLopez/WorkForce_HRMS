@@ -112,11 +112,11 @@ def export_dtr(employee_id, format):
     employee = accessible_employee(employee_id)
     start, end = range_args()
     result = dtr(employee, start, end)
-    headers = ["Date", "Shift", "Status", "Time In (PHT)", "Time Out (PHT)", "Worked min", "Late min", "UT min", "OT min", "Approved OT min"]
-    rows = [[str(row["date"]), row["shift"], row["status"], local_time(row["time_in"], "%d %b %H:%M"),
-             local_time(row["time_out"], "%d %b %H:%M"), *[row[k] for k in ("worked", "late", "undertime", "potential_ot", "approved_ot")]] for row in result["rows"]]
+    headers = ["Date", "Shift", "Status", "Presence", "Punctuality", "Time In (PHT)", "Time Out (PHT)", "Worked min", "Late min", "Late sec", "UT min", "OT min", "Approved OT min"]
+    rows = [[str(row["date"]), row["shift"], row["status"], row["presence_status"], row["punctuality_status"], local_time(row["time_in"], "%d %b %H:%M:%S"),
+             local_time(row["time_out"], "%d %b %H:%M:%S"), *[row[k] for k in ("worked", "late", "late_seconds", "undertime", "potential_ot", "approved_ot")]] for row in result["rows"]]
     totals = result["totals"]
-    rows.append(["TOTAL", "", "", "", "", *[totals[k] for k in ("worked", "late", "undertime", "potential_ot", "approved_ot")]])
+    rows.append(["TOTAL", "", "", "", "", "", "", *[totals[k] for k in ("worked", "late", "late_seconds", "undertime", "potential_ot", "approved_ot")]])
     if format == "csv":
         output = io.StringIO(newline="")
         writer = csv.writer(output)

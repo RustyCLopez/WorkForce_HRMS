@@ -84,14 +84,22 @@ class Attendance(db.Model):
     time_in = db.Column(db.DateTime)
     time_out = db.Column(db.DateTime)
     status = db.Column(db.String(32), nullable=False, default="Present")
+    presence_status = db.Column(db.String(24), nullable=False, default="Present", server_default="Present")
+    punctuality_status = db.Column(db.String(16), nullable=False, default="On time", server_default="On time")
     source = db.Column(db.String(24), nullable=False, default="QR Scan")
-    late_minutes = db.Column(db.Integer, nullable=False, default=0)
+    late_minutes = db.Column(db.Numeric(12, 4), nullable=False, default=0, server_default="0")
+    late_seconds = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     undertime_minutes = db.Column(db.Integer, nullable=False, default=0)
     overtime_minutes = db.Column(db.Integer, nullable=False, default=0)
     worked_minutes = db.Column(db.Integer, nullable=False, default=0)
     employee = db.relationship("Employee")
     shift = db.relationship("Shift")
     __table_args__ = (db.UniqueConstraint("employee_id", "shift_date", name="uq_attendance_shift"),)
+
+    @property
+    def late_label(self):
+        minutes, seconds = divmod(self.late_seconds or 0, 60)
+        return f"{minutes} min {seconds} sec" if seconds else f"{minutes} min"
 
 
 class QRToken(db.Model):

@@ -5,6 +5,9 @@
 {% if employee.photo %}<img class="avatar {{ size }}" src="{{ employee.photo }}" alt="{{ employee.name }}">{% else %}<span class="avatar {{ size }} tone-{{ employee.id % 6 }}" aria-hidden="true">{{ employee.name.split()[0][0] }}{{ employee.name.split()[-1][0] }}</span>{% endif %}
 {%- endmacro %}
 {% macro badge(status) -%}<span class="badge {{ status|lower|replace(' ', '-') }}">{{ status }}</span>{%- endmacro %}
+{% macro attendance_badges(record) -%}
+<span class="attendance-statuses">{{ badge(record.presence_status) }}{{ badge(record.punctuality_status) }}{% if record.status not in ['Present','Late',record.presence_status] %}{{ badge(record.status) }}{% endif %}</span>
+{%- endmacro %}
 {% macro role_label(role) -%}{{ {'super_admin':'Super Admin','hr_admin':'HR Admin','employee':'Employee'}.get(role, role) }}{%- endmacro %}
 {% macro user_avatar(user, size='') -%}
 {% if user.avatar_photo %}<img class="avatar {{ size }}" src="{{ user.avatar_photo }}" alt="{{ user.name }}">{% else %}<span class="avatar {{ size }} tone-{{ user.id % 6 }}" aria-hidden="true">{{ user.name.split()[0][0] }}{{ user.name.split()[-1][0] }}</span>{% endif %}

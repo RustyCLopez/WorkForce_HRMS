@@ -90,7 +90,7 @@
     for (const node of document.querySelectorAll("[data-count]")) {
       if (data.counts?.[node.dataset.count] !== undefined) {
         node.textContent = data.counts[node.dataset.count];
-        node.hidden = !Number(node.textContent);
+        if (node.classList.contains("nav-count")) node.hidden = !Number(node.textContent);
       }
     }
     document.getElementById("notification-dot")?.toggleAttribute("hidden", !data.unread);

@@ -12,6 +12,7 @@ from .services import local_date, local_now, shift_window
 
 DEFAULT_POLICY = {"workdays_per_month": 22, "hours_per_day": 8,
                   "ordinary_ot_multiplier": 1.25,
+                  "deduct_lateness": False, "deduct_undertime": False,
                   "deduct_absences": False, "deduct_unpaid_leave": False}
 CATEGORIES = ("Business meeting", "Client visit", "Company errand", "Fieldwork",
               "Missed scan", "Other authorized work")
@@ -29,7 +30,7 @@ def rate_configuration(day):
         PayrollRateVersion.effective_from <= day).order_by(PayrollRateVersion.effective_from.desc()))
     if version:
         return {"id": version.id, "effective_from": str(version.effective_from),
-                "rates": deepcopy(version.rates), "policy": deepcopy(version.policy)}
+                "rates": deepcopy(version.rates), "policy": {**deepcopy(DEFAULT_POLICY), **deepcopy(version.policy)}}
     legacy = db.session.get(Setting, "payroll_rates")
     return {"id": None, "effective_from": None,
             "rates": deepcopy(legacy.value if legacy else DEFAULT_RATES),
@@ -72,7 +73,7 @@ def dtr(employee, start, end):
         LeaveRequest.status == "Approved", LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start)).all()
     overtime = {row.attendance_id: row for row in db.session.scalars(select(OvertimeRequest).where(
         OvertimeRequest.employee_id == employee.id)).all()}
-    rows, totals = [], dict(worked=0, late=0, undertime=0, potential_ot=0, approved_ot=0,
+    rows, totals = [], dict(worked=0, late=0, late_seconds=0, undertime=0, potential_ot=0, approved_ot=0,
                            absent=0, unpaid=0, paid_leave=0, missing_out=0, unscheduled=0, future=0, unreviewed_ot=0)
     now = local_now()
     for offset in range((end - start).days + 1):
@@ -85,12 +86,16 @@ def dtr(employee, start, end):
                "time_in": record.time_in if record else None, "time_out": record.time_out if record else None,
                "worked": 0, "late": 0, "undertime": 0, "potential_ot": 0, "approved_ot": 0,
                "attendance_id": record.id if record else None}
+        row.update(presence_status=record.presence_status if record else "Not recorded",
+                   punctuality_status=record.punctuality_status if record else "Not recorded",
+                   late_seconds=record.late_seconds if record else 0,
+                   late_label=record.late_label if record else "0 min")
         if shift:
             shift_start, shift_end = shift_window(shift, day)
             row["hours"] = shift_start.strftime("%H:%M") + " - " + shift_end.strftime("%H:%M") + (" (+1 day)" if shift_end.date() > day else "")
         if record:
             row.update(status=record.status if record.time_out else "Missing Time Out",
-                       worked=record.worked_minutes, late=record.late_minutes,
+                       worked=record.worked_minutes, late=float(record.late_minutes),
                        undertime=record.undertime_minutes, potential_ot=record.overtime_minutes)
             if not record.time_out:
                 totals["missing_out"] += 1
@@ -115,9 +120,10 @@ def dtr(employee, start, end):
         else:
             row["status"] = "Absent"
             totals["absent"] += 1
-        for key in ("worked", "late", "undertime", "potential_ot", "approved_ot"):
+        for key in ("worked", "late_seconds", "undertime", "potential_ot", "approved_ot"):
             totals[key] += row[key]
         rows.append(row)
+    totals["late"] = round(totals["late_seconds"] / 60, 4)
     return {"employee": employee, "start": start, "end": end, "rows": rows, "totals": totals}
 
 
@@ -146,10 +152,14 @@ def payroll_review(employee, start, end):
     return result
 
 
-def attendance_snapshot(record):
-    return {"time_in": record.time_in.isoformat() if record.time_in else None,
+def attendance_snapshot(record, include_metrics=False):
+    snapshot = {"time_in": record.time_in.isoformat() if record.time_in else None,
             "time_out": record.time_out.isoformat() if record.time_out else None,
             "shift_id": record.shift_id, "source": record.source, "status": record.status} if record else None
+    if snapshot and include_metrics:
+        snapshot.update(presence_status=record.presence_status, punctuality_status=record.punctuality_status,
+                        late_minutes=float(record.late_minutes or 0), late_seconds=record.late_seconds or 0)
+    return snapshot
 
 
 def correction_times(employee, data):
@@ -158,7 +168,8 @@ def correction_times(employee, data):
     if data.get("category") not in CATEGORIES:
         abort(400, "Select a valid attendance adjustment category.")
     assert_unlocked(employee.id, day, day)
-    shift = shift_for(employee, day)
+    existing = db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date == day))
+    shift = existing.shift if existing else shift_for(employee, day)
     if not shift:
         abort(400, "Assign a shift to this employee first.")
     try:
@@ -169,7 +180,7 @@ def correction_times(employee, data):
     except (ValueError, TypeError):
         abort(400, "Enter a valid Time In and optional Time Out.")
     start, end = shift_window(shift, day)
-    if not start - timedelta(hours=4) <= local_in <= end:
+    if not start - timedelta(hours=4) <= local_in < start + timedelta(hours=24):
         abort(400, "Time In must belong to the selected shift.")
     if local_out and (local_out <= local_in or local_out - local_in > timedelta(hours=24)):
         abort(400, "Time Out must be after Time In and within 24 hours.")
@@ -195,7 +206,7 @@ def apply_attendance_override(data, review_reason=None):
             Attendance.shift_date != day, Attendance.time_in < (time_out or time_in + timedelta(seconds=1)),
             or_(Attendance.time_out.is_(None), Attendance.time_out > time_in))):
         abort(409, "This correction overlaps another attendance entry.")
-    before = attendance_snapshot(record)
+    before = attendance_snapshot(record, include_metrics=True)
     if not record:
         record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day)
         record.shift = shift
@@ -211,7 +222,6 @@ def apply_attendance_override(data, review_reason=None):
             ot.review_reason = "Attendance changed; HR must review overtime again."
             ot.reviewed_by, ot.reviewed_at = None, None
     audit("Attendance override", f"{employee.number} / {day}", before=before,
-          after={"time_in": time_in.isoformat(), "time_out": time_out.isoformat() if time_out else None,
-                 "category": data["category"]}, reason=reason)
+          after={**attendance_snapshot(record, include_metrics=True), "category": data["category"]}, reason=reason)
     notify("Attendance adjusted", f"HR updated your attendance for {day}: {data['category']}.", employee=employee, hr=True)
     return record
