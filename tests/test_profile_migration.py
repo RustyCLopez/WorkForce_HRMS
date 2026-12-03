@@ -36,6 +36,7 @@ class ProfileMigrationTests(unittest.TestCase):
                     self.assertEqual(row.photo, "existing-photo")
                     self.assertEqual(row.password_hash, "existing-hash-must-be-preserved")
                     self.assertEqual(connection.scalar(sa.text("SELECT count(*) FROM employee")), 1)
+                    self.assertIsNone(connection.scalar(sa.text("SELECT contact_number FROM employee")))
                 db.session.remove()
                 db.engine.dispose()
         finally:

@@ -34,7 +34,7 @@ def payslip_pdf(payroll):
     identity = figures.get("employee_snapshot", {"name": employee.name, "number": employee.number,
         "position": employee.position, "department": employee.department})
     blocks = [Paragraph("WorkForce", styles["Title"]), Paragraph("EMPLOYEE PAYSLIP", styles["Heading2"]), Spacer(1, 5 * mm),
-        Paragraph(escape(identity["name"]), styles["Heading2"]),
+        Paragraph(escape(employee.name), styles["Heading2"]),
         Paragraph(escape(f"{identity['number']} | {identity['position']} | {identity['department']}"), styles["Normal"]),
         Spacer(1, 3 * mm), Paragraph(f"Period: {payroll.starts_on} to {payroll.ends_on} | {payroll.frequency} | {payroll.status}", styles["Normal"]), Spacer(1, 8 * mm)]
     entries = [("EARNINGS", "PHP"), ("Basic pay", figures["base_pay"]), ("Other taxable earnings", figures["earnings"]),

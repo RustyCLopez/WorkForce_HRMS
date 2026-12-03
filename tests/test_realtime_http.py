@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import uuid
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, Request, build_opener
@@ -24,8 +25,9 @@ from tests.fixtures import TEST_PASSWORD
 @unittest.skipUnless(os.getenv("WORKFORCE_HTTP_TESTS") == "1", "Set WORKFORCE_HTTP_TESTS=1 for the loopback transport check.")
 class RealtimeHTTPTests(unittest.TestCase):
     def test_other_browser_receives_profile_commit_over_actual_http_stream(self):
+        media_directory = self.enterContext(TemporaryDirectory(prefix="workforce-http-media-"))
         path = Path(__file__).resolve().parents[1] / "instance" / f"http-test-{uuid.uuid4().hex}.db"
-        app = create_app({"TESTING": True, "SECRET_KEY": "isolated-http-key-at-least-32-characters",
+        app = create_app({"TESTING": True, "MEDIA_ROOT": media_directory, "SECRET_KEY": "isolated-http-key-at-least-32-characters",
             "SQLALCHEMY_DATABASE_URI": "sqlite:///" + path.as_posix(),
             "REALTIME_HEARTBEAT_SECONDS": 0.1, "REALTIME_STREAM_SECONDS": 3})
         closed = threading.Event()
@@ -90,7 +92,7 @@ class RealtimeHTTPTests(unittest.TestCase):
             self.assertNotIn("actor@example.com", pushed)
             with viewer.open(base + "/api/live-view?page=settings", timeout=5) as response:
                 live = json.load(response)
-            self.assertIn("data:image/jpeg;base64,", live["html"])
+            self.assertIn("/media/user/", live["html"])
             self.assertIn("actor@example.com", live["html"])
         finally:
             if stream:

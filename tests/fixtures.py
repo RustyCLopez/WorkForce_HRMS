@@ -6,6 +6,7 @@ from sqlalchemy import select
 from werkzeug.security import generate_password_hash
 
 from app import db
+from app.sample_data import SAMPLE_NAMES
 from app.models import Attendance, Employee, LeaveRequest, Notification, Payroll, ScanLog, Shift, User
 from app.services import compute_payroll, local_date, local_now, refresh_attendance, to_utc
 
@@ -20,14 +21,14 @@ def seed_test_records():
         return
     admin = User(name="Andrea Santos", email="admin@workforce.com", role="super_admin", password_hash=generate_password_hash(TEST_PASSWORD))
     hr = User(name="Miguel Navarro", email="hr@workforce.com", role="hr_admin", password_hash=generate_password_hash(TEST_PASSWORD))
-    user = User(name="Isabella Reyes", email="employee@workforce.com", role="employee", password_hash=generate_password_hash(TEST_PASSWORD))
+    user = User(name=SAMPLE_NAMES[0], email="employee@workforce.com", role="employee", password_hash=generate_password_hash(TEST_PASSWORD))
     db.session.add_all([admin, hr, user])
     morning = Shift(name="Morning", start=time(8), end=time(17), break_minutes=60, grace_minutes=15, weekdays="0,1,2,3,4")
     afternoon = Shift(name="Afternoon", start=time(13), end=time(22), break_minutes=60, grace_minutes=15, weekdays="0,1,2,3,4")
     night = Shift(name="Night", start=time(22), end=time(7), break_minutes=60, grace_minutes=15, weekdays="0,1,2,3,4")
     db.session.add_all([morning, afternoon, night])
     db.session.flush()
-    names = ["Isabella Reyes", "Gabriel Cruz", "Sofia Garcia", "Ethan Mendoza", "Olivia Ramos", "Liam Torres", "Amelia Flores", "Noah Villanueva", "Mia Castillo", "Lucas Aquino", "Chloe Bautista", "Elijah Navarro", "Ava Fernandez", "James Santiago", "Emma Dela Cruz", "Daniel Mercado", "Charlotte Lim", "Sebastian Tan", "Harper Gonzales", "Mateo Diaz", "Aria Lopez", "Benjamin Soriano", "Ella Pascual", "Nathan Rivera"]
+    names = list(SAMPLE_NAMES) + [f"Test Employee {index:02}" for index in range(6, 25)]
     departments = ["Engineering"] * 7 + ["Design"] * 4 + ["Marketing"] * 4 + ["Operations"] * 4 + ["Human Resources"] * 3 + ["Finance"] * 2
     positions = {"Engineering": "Software Engineer", "Design": "Product Designer", "Marketing": "Marketing Specialist", "Operations": "Operations Associate", "Human Resources": "HR Specialist", "Finance": "Finance Analyst"}
     day = local_date()

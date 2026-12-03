@@ -23,7 +23,8 @@ class User(UserMixin, db.Model):
 
     @property
     def avatar_photo(self):
-        return self.photo or (self.employee.photo if self.employee else None)
+        from .media import photo_url
+        return self.employee.photo_url if self.employee else photo_url(self.photo, user=self)
 
     @property
     def is_active(self):
@@ -49,6 +50,7 @@ class Employee(db.Model):
     number = db.Column(db.String(30), nullable=False, unique=True)
     name = db.Column(db.String(120), nullable=False)
     email = db.Column(db.String(160), nullable=False, unique=True)
+    contact_number = db.Column(db.String(30))
     department = db.Column(db.String(80), nullable=False)
     position = db.Column(db.String(100), nullable=False)
     employment_type = db.Column(db.String(32), nullable=False, default="Full-time")
@@ -62,6 +64,11 @@ class Employee(db.Model):
     shift_id = db.Column(db.Integer, db.ForeignKey("shift.id"))
     user = db.relationship("User", back_populates="employee")
     shift = db.relationship("Shift")
+
+    @property
+    def photo_url(self):
+        from .media import photo_url
+        return photo_url(self.photo, employee=self)
 
 
 class ShiftAssignment(db.Model):
@@ -133,6 +140,16 @@ class ScanLog(db.Model):
     detail = db.Column(db.String(255), nullable=False)
     device = db.Column(db.String(180))
     employee = db.relationship("Employee")
+
+    @property
+    def display_detail(self):
+        # Preserve the original audit text; present successful scans using the
+        # canonical employee identity after HR corrects an employee's name.
+        if self.employee:
+            for marker in (" successfully clocked in.", " successfully clocked out.", " clocked in. Present and Late: "):
+                if marker in self.detail:
+                    return self.employee.name + self.detail[self.detail.index(marker):]
+        return self.detail
 
 
 class LeaveRequest(db.Model):

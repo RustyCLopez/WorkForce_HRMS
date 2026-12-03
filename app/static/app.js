@@ -126,7 +126,8 @@ on("submit", "[data-api-form]", async (event, form) => {
   event.preventDefault();
   if (!formBusy(form, true)) return;
   try {
-    const result = await api(form.action, formData(form));
+    const upload = form.enctype === "multipart/form-data";
+    const result = await api(form.action, upload ? new FormData(form) : formData(form), { upload });
     form.closest("dialog")?.close();
     form.reset();
     form?.removeAttribute("data-live-dirty");
@@ -164,6 +165,7 @@ on("change", "#employee-shift", toggleDefaultShiftChange);
 function resetEmployeeForm() {
   if (!employeeForm) return;
   employeeForm.reset();
+  setPhotoPreview(employeeForm, null);
   delete employeeForm.dataset.originalShift;
   toggleDefaultShiftChange();
   $("#employee-shift-summary")?.replaceChildren();
@@ -177,9 +179,10 @@ on("click", "[data-edit-employee]", async (event, button) => {
   try {
     const employee = await api(`/api/employees/${button.dataset.editEmployee}`, {}, { method: "GET" });
     employeeForm.reset();
+    setPhotoPreview(employeeForm, employee.photo);
     employeeForm.dataset.originalShift = String(employee.shift_id ?? "");
     for (const [key, value] of Object.entries(employee)) {
-      if (employeeForm.elements[key]) employeeForm.elements[key].value = value ?? "";
+      if (employeeForm.elements[key] && employeeForm.elements[key].type !== "file") employeeForm.elements[key].value = value ?? "";
     }
     employeeForm.action = `/api/employees/${employee.id}`;
     toggleDefaultShiftChange();
@@ -296,9 +299,18 @@ on("click", "[data-qr]", (event, button) => {
 $("#qr-refresh")?.addEventListener("click", () => { if (activeEmployeeQR) renderQR(activeEmployeeQR); });
 $("#qr-dialog")?.addEventListener("close", () => { clearInterval(qrTimer); watchedQR = null; });
 on("click", "[data-personal-qr]", (event, button) => renderQR(button.dataset.personalQr, true));
-on("click", "[data-photo]", (event, button) => {
-  $("#photo-form").action = `/api/employees/${button.dataset.photo}/photo`;
-  openDialog("photo-dialog");
+on("click", "[data-photo]", async (event, button) => {
+  button.disabled = true;
+  try {
+    const employee = await api(`/api/employees/${button.dataset.photo}`, {}, { method: "GET" });
+    const form = $("#photo-form");
+    form.reset(); $(".form-feedback", form)?.remove();
+    form.action = `/api/employees/${employee.id}/photo`;
+    $("#photo-employee-name").textContent = `${employee.name} · ${employee.number}`;
+    setPhotoPreview(form, employee.photo);
+    openDialog("photo-dialog");
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
 });
 on("submit", "[data-upload-form]", async (event, form) => {
   event.preventDefault();
@@ -510,6 +522,62 @@ $("#profile-photo-file")?.addEventListener("change", event => {
     $("#profile-preview-hint").hidden = true;
   });
   reader.readAsDataURL(file);
+});
+
+on("click", '[data-open="profile-photo-dialog"]', () => {
+  const input = $("#profile-photo-file");
+  if (!input) return;
+  input.form.reset();
+  $(".form-feedback", input.form)?.remove();
+  const image = $("#profile-photo-preview");
+  const existing = $("#account-identity img.avatar")?.getAttribute("src");
+  image.hidden = !existing;
+  if (existing) image.src = existing; else image.removeAttribute("src");
+  $("#profile-preview-hint").hidden = Boolean(existing);
+});
+
+function setPhotoPreview(form, url) {
+  const picker = $("[data-photo-picker]", form);
+  if (!picker) return;
+  picker.dataset.currentPhoto = url || "";
+  const image = $("[data-photo-preview]", picker);
+  image.hidden = !url;
+  if (url) image.src = url; else image.removeAttribute("src");
+  $("[data-photo-hint]", picker).hidden = Boolean(url);
+  const remove = $("[data-photo-remove]", picker);
+  remove.checked = false;
+  remove.closest("label").hidden = !url;
+}
+
+on("change", "[data-photo-file]", (event, input) => {
+  const picker = input.closest("[data-photo-picker]");
+  const file = input.files[0];
+  const url = picker.dataset.currentPhoto;
+  setPhotoPreview(input.form, url);
+  if (!file) return;
+  if (file.size > 4 * 1024 * 1024 || !/\.(jpe?g|png|webp)$/i.test(file.name) ||
+      (file.type && !["image/jpeg", "image/png", "image/webp"].includes(file.type))) {
+    input.value = "";
+    toast("Choose a JPG, JPEG, PNG, or WebP photo up to 4 MB.", true);
+    return;
+  }
+  const reader = new FileReader();
+  reader.addEventListener("load", () => {
+    if (input.files[0] !== file) return;
+    const image = $("[data-photo-preview]", picker);
+    image.src = reader.result; image.hidden = false;
+    $("[data-photo-hint]", picker).hidden = true;
+  });
+  reader.readAsDataURL(file);
+});
+
+on("change", "[data-photo-remove]", (event, input) => {
+  const picker = input.closest("[data-photo-picker]");
+  $("[data-photo-file]", picker).value = "";
+  const image = $("[data-photo-preview]", picker);
+  image.hidden = input.checked || !picker.dataset.currentPhoto;
+  if (!input.checked && picker.dataset.currentPhoto) image.src = picker.dataset.currentPhoto;
+  $("[data-photo-hint]", picker).hidden = !image.hidden;
 });
 
 on("click", "[data-workflow-url]", (event, button) => {

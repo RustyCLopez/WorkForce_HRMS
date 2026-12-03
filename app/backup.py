@@ -12,6 +12,7 @@ from sqlalchemy import MetaData, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import db
+from .media import KEY, MediaError, normalize_image, photo_key, storage
 
 FORMAT = "workforce-logical-backup-v1"
 MAX_RESTORE_BYTES = 256 * 1024 * 1024
@@ -62,6 +63,13 @@ def create_backup(destination):
             revision = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() if inspect(connection).has_table("alembic_version") else None
     data = {"format": FORMAT, "created_at": datetime.now(timezone.utc).isoformat(),
             "revision": revision, "schema": signature, "rows": rows}
+    images = {}
+    for key in referenced_media(rows):
+        raw = storage().read(key)
+        if raw is None:
+            raise ValueError("A referenced employee photo is missing. Restore its media file before backing up.")
+        images[key] = base64.b64encode(raw).decode("ascii")
+    data["media"] = images
     data["sha256"] = hashlib.sha256(canonical(data)).hexdigest()
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Exclusive creation prevents accidental overwrites, including existing symlinks.
@@ -96,6 +104,42 @@ def restore_backup(source, confirmed_database):
         data = json.loads(json.dumps(document), object_hook=decode)
     except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
         raise ValueError("This file is not a valid WorkForce backup.") from error
+    images = restore_images(data)
+    created_images = []
+    try:
+        return restore_rows(data, images, created_images)
+    except Exception:
+        for key in created_images:
+            try:
+                storage().delete(key)
+            except MediaError:
+                pass
+        raise
+
+
+def referenced_media(rows):
+    return {key for table in ("employee", "user") for row in rows.get(table, [])
+            if (key := photo_key(row.get("photo")))}
+
+
+def restore_images(data):
+    images = data.get("media", {})
+    if not isinstance(images, dict) or set(images) != referenced_media(data.get("rows", {})):
+        raise ValueError("Backup media references are incomplete or invalid.")
+    decoded = {}
+    for key, encoded in images.items():
+        if not isinstance(key, str) or not KEY.fullmatch(key) or not isinstance(encoded, str):
+            raise ValueError("Backup media identifier is invalid.")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+            normalize_image(raw)
+        except (ValueError, TypeError) as error:
+            raise ValueError("Backup contains an invalid image.") from error
+        decoded[key] = raw
+    return decoded
+
+
+def restore_rows(data, images, created_images):
     with db.engine.begin() as connection:
         tables, signature = reflected_schema(connection)
         if data.get("schema") != signature or set(data.get("rows", {})) != {t.name for t in tables}:
@@ -106,6 +150,9 @@ def restore_backup(source, confirmed_database):
         for table in tables:
             if connection.scalar(select(func.count()).select_from(table)):
                 raise ValueError("Restore requires an empty database. Existing records were preserved. Use a separate empty database as the target.")
+        for key, raw in images.items():
+            if storage().put(key, raw):
+                created_images.append(key)
         for table in tables:
             rows = data["rows"][table.name]
             if not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != set(table.columns.keys()) for row in rows):
@@ -123,7 +170,7 @@ def register_backup_commands(app):
         output = output or Path(app.instance_path) / "backups" / ("WorkForce-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json.gz")
         try:
             result = create_backup(output)
-        except (ValueError, SQLAlchemyError, OSError) as error:
+        except (ValueError, SQLAlchemyError, OSError, MediaError) as error:
             if isinstance(error, ValueError):
                 raise click.ClickException(str(error)) from None
             raise click.ClickException("Backup failed. Check database access and the destination directory.") from None
@@ -136,7 +183,7 @@ def register_backup_commands(app):
         """Restore a checked backup into an empty, matching schema. Never overwrite records."""
         try:
             count = restore_backup(source, confirm_database)
-        except (ValueError, SQLAlchemyError, OSError) as error:
+        except (ValueError, SQLAlchemyError, OSError, MediaError) as error:
             if isinstance(error, ValueError):
                 raise click.ClickException(str(error)) from None
             raise click.ClickException("Restore failed and its transaction was rolled back. Check the target schema and backup file.") from None

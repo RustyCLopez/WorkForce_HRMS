@@ -2,7 +2,7 @@
 <svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#{{ name }}"/></svg>
 {%- endmacro %}
 {% macro avatar(employee, size='') -%}
-{% if employee.photo %}<img class="avatar {{ size }}" src="{{ employee.photo }}" alt="{{ employee.name }}">{% else %}<span class="avatar {{ size }} tone-{{ employee.id % 6 }}" aria-hidden="true">{{ employee.name.split()[0][0] }}{{ employee.name.split()[-1][0] }}</span>{% endif %}
+{% if employee.photo_url %}<img class="avatar {{ size }}" src="{{ employee.photo_url }}" alt="{{ employee.name }}">{% else %}<span class="avatar {{ size }} default-avatar" aria-label="No employee photo">{{ icon('user',32 if size=='large' else 18) }}</span>{% endif %}
 {%- endmacro %}
 {% macro badge(status) -%}<span class="badge {{ status|lower|replace(' ', '-') }}">{{ status }}</span>{%- endmacro %}
 {% macro attendance_badges(record) -%}
@@ -13,4 +13,13 @@
 {% if user.avatar_photo %}<img class="avatar {{ size }}" src="{{ user.avatar_photo }}" alt="{{ user.name }}">{% else %}<span class="avatar {{ size }} tone-{{ user.id % 6 }}" aria-hidden="true">{{ user.name.split()[0][0] }}{{ user.name.split()[-1][0] }}</span>{% endif %}
 {%- endmacro %}
 {% macro empty(message='No records yet. New records will appear here.') -%}<div class="empty">{{ icon('folder', 30) }}<p>{{ message }}</p></div>{%- endmacro %}
+{% macro photo_picker(prefix) -%}
+<div class="employee-photo-picker full" data-photo-picker>
+  <div class="profile-preview"><img id="{{ prefix }}-photo-preview" data-photo-preview alt="Employee photo preview" hidden><span data-photo-hint>{{ icon('user',32) }}<small>No photo selected</small></span></div>
+  <div class="employee-photo-fields"><div class="field"><label for="{{ prefix }}-photo-file">Employee photo</label><input id="{{ prefix }}-photo-file" data-photo-file type="file" name="photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"></div>
+    <p class="form-hint">JPG, JPEG, PNG, or WebP · Up to 4 MB. Preview is cropped to fit your Digital ID.</p>
+    <label class="photo-remove-option" hidden><input type="checkbox" name="remove_photo" data-photo-remove> Remove current photo</label>
+  </div>
+</div>
+{%- endmacro %}
 {% macro field(field, full=false) -%}<div class="field {% if full %}full{% endif %}">{{ field.label }}{{ field() }}{% for error in field.errors %}<span class="field-error">{{ error }}</span>{% endfor %}</div>{%- endmacro %}

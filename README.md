@@ -88,7 +88,7 @@ There is no fixed lateness fine or rounding of time up to penalty blocks. Propos
 1. Start MySQL in XAMPP. Connect the computer and phone to the same trusted Wi-Fi network.
 2. Stop any existing WorkForce terminal with Ctrl+C, then double-click **START_PHONE.bat** (the other launchers also support phones by default). It checks MySQL, detects the computer's LAN IPv4 address, and uses that address for QR links. Keep the terminal open. This does not deploy the application or change `.env` or firewall rules.
 3. Open `http://127.0.0.1:5000` on the computer and sign in as HR or Super Admin. Open **Attendance → Phone attendance QR**, select the employee, and choose **Generate phone QR**.
-4. Scan the QR with the phone's normal camera and open its link. The phone displays the employee photo/initials, name, employee number, department, position, assigned shift, and recorded Time In / Time Out with their Philippine calendar dates.
+4. Scan the QR with the phone's normal camera and open its link. The phone displays the employee photo or default avatar, name, employee number, department, position, assigned shift, and recorded Time In / Time Out with their Philippine calendar dates.
 5. Choose the available **Time In** or **Time Out** button. Opening the link alone does not record attendance. The server saves its own timestamp to MySQL; phone-submitted dates, employee IDs, and times cannot override it. A success message and the saved time appear on the phone. Connected system screens receive the update through the live connection as soon as the transaction commits.
 6. Generate and scan a fresh QR for the next action. Each code expires after 5 minutes by default and is consumed only after a successful attendance action. A repeated tap cannot turn Time In into Time Out. The original phone can refresh its saved receipt for up to an hour; the consumed QR cannot record another action. Cooldown, shift hours, approved leave, inactive employees, and finalized payroll restrictions also apply to phone attendance.
 
@@ -112,7 +112,32 @@ After updating this checkout, restart the server and use **Ctrl+F5** on the comp
 
 Super Admin, HR Admin, and Employee can open **My Profile** from the sidebar or click their account avatar/name at the top. Choose **Update photo**, select a JPG, PNG, or WebP up to 4 MB, review its preview, and save. The server validates the actual image, applies its EXIF orientation, crops it to 240 x 240, and stores a normalized JPEG rather than the original file or metadata.
 
-The photo appears in the account header and profile. If the account has a linked employee, it also appears in the employee directory, attendance/leave/payroll displays, employee workspace, and digital ID. Super Admin's user-access table shows account photos. Existing open screens update through the live connection. Removing your photo restores initials. The self-service endpoint always changes the signed-in account, regardless of any submitted user ID; HR cannot use the directory photo action to modify an administrator-linked profile.
+The photo appears in the account header and profile. If the account has a linked employee, the same photo appears in the employee directory, attendance/leave/payroll displays, employee workspace, and Digital ID. Existing open screens update through the live connection. Removing an employee photo restores a neutral avatar. The self-service endpoint always changes the signed-in account, regardless of any submitted user ID. HR cannot modify an administrator-linked profile; a Super Admin can.
+
+HR and Super Admin can upload a photo while adding or editing an employee, click a directory avatar, or use **Update employee photo** on the Digital ID. Each editor previews the selected photo and can remove the current picture. The employee form includes contact number, name, number, email, department, position, status, and hire date alongside existing salary/shift/account fields. Contact numbers are optional; existing clients that omit the field preserve its value. Public ID and phone QR views contain only work identity and attendance, excluding contact number, email and salary. Changing a photo or name preserves the employee's primary key, attendance/payroll links, public ID and existing QR tokens. Financial payroll snapshots and original audit text remain preserved; payslip name headings and scan display names use the current employee record.
+
+MySQL stores an opaque `media:<generated-id>.jpg` reference in the existing photo columns. Images are private normalized JPEG files under `instance/media`, configurable through `MEDIA_ROOT`. Only the current image reference can be served; old image URLs stop working after replacement or removal. Inactive employee images are unavailable anonymously. Retained private image objects allow historical backups to remain consistent. Upload failures roll back employee edits, and uncommitted new files are cleaned up. Local backup files now include all referenced images, with validation on restore.
+
+Before upgrading an existing installation, create a backup, then run:
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app db upgrade
+.\.venv\Scripts\python.exe -m flask --app app migrate-photos
+```
+
+`migrate-photos` moves older inline photos to configured storage, synchronizes linked accounts, and is safe to run again. Existing inline photos remain readable during the transition. For future hosting without persistent disks, install `requirements-media.txt`, set `MEDIA_STORAGE_BACKEND=s3`, and configure a private S3-compatible bucket using the options in `.env.example` and provider credentials in private environment variables. Flask serves the images; the bucket does not need public access. Do not use an ephemeral Vercel filesystem for permanent uploads. No deployment is performed by this setup.
+
+## Official sample employees
+
+The seed command creates Rusty Cortez Lopez, Ervin Hienz Peralta Cangco, John Robert Dacapias Maravilla, Cedric Johanns Carreon Sorrera, and Katerina Dawn Palisoc Loresco. Names live in employee records; screens and reports retrieve them through employee relationships.
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app seed-employees
+```
+
+The first run records the five employee IDs in a seed registry. Later runs reuse those IDs, preserve edited profile details, and never reset passwords or financial records. New rows use reserved sample numbers and `example.com` placeholder email addresses, Operations / Staff, PHP 30,000 monthly salary, the current hire date, and Morning shift. Use `--hired-on YYYY-MM-DD` and `--salary AMOUNT` to choose initial values. No fabricated photos, contact numbers or new login accounts are created. HR can replace the initial details in Employee Management.
+
+To reuse Rusty's existing record, explicitly pass `--existing-rusty EMPLOYEE_NUMBER` on the first run. It accepts only an existing Rusty Lopez / Rusty Cortez Lopez employee record and preserves its ID/account. `--adopt-legacy` optionally adopts only exact matches for the old five sample number/name/email signatures. Unrelated records are never renamed, and number/email collisions stop the operation. The local database uses the existing Rusty account and retains Noel separately.
 
 ## Payroll rules and limits
 
@@ -123,7 +148,7 @@ The photo appears in the account header and profile. If the account has a linked
 - Lateness and undertime deductions each require an enabled effective company policy, a recorded HR-reviewed policy basis and HR's explicit attendance-deduction selection; both policies default to off. Recorded seconds remain visible even when no deduction is authorized. Scheduled absences and approved unpaid leave deductions also follow the effective policy and default to off. HR reviews these counts and explicitly confirms the DTR before finalizing. Holidays, rest-day premiums, night differentials, thirteenth-month pay, and annual tax reconciliation still require HR-entered adjustments or additional company policy logic. A configurable holiday calendar and leave accrual policy are not included.
 - HR must verify that non-taxable earnings qualify. The app tracks a simplified PHP 90,000 annual benefits exemption against finalized payrolls. It does not classify every statutory exemption or de minimis benefit automatically.
 - Paid leave uses the employee's stored annual allowance, counting scheduled workdays. Pending requests reserve balance. Configure these starting policies to match the employer's applicable leave rules.
-- Account and employee photos are normalized and stored in the database for this local build. Persistent external object storage and deployment validation remain future work.
+- Account and employee photo references stay in MySQL; normalized image files use configurable private filesystem or S3-compatible media storage. Live cloud-provider and deployment validation remain future work.
 
 Official references:
 
@@ -165,7 +190,7 @@ Run this in the project terminal while MySQL is available:
 .\.venv\Scripts\python.exe -m flask --app app backup-db
 ```
 
-The compressed logical backup is stored in ignored `instance/backups/`. It includes employee information and account password hashes; keep the file private. It excludes `.env` and connection secrets. Existing destinations are never overwritten. The backup records its schema, migration revision, record counts, and SHA256 checksum.
+The compressed logical backup is stored in ignored `instance/backups/`. It includes employee information, referenced profile images and account password hashes; keep the file private. It excludes `.env` and connection secrets. Existing destinations are never overwritten. The backup records its schema, migration revision, record counts, and SHA256 checksum.
 
 To recover, create a separate empty MySQL database, configure that target in `.env`, and migrate it to the backup's schema revision. Stop any running WorkForce server before switching databases. Then run:
 
@@ -187,7 +212,7 @@ node --check app/static/live.js
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-The integration tests exercise the real Flask request lifecycle with CSRF protection enabled, using isolated SQLite databases. Shared fixtures use a fixed clock, with separate checks for month ends, leap years, shift boundaries, and year rollover. They cover protected screens, ownership, QR safeguards, leave, exact lateness, HR corrections (including clearing old checkout totals), cutoff validation/proration, default-shift history, reviewed deduction basis, grace treatment, excessive-delay safeguards, payroll snapshots/locks, reports, and commit-driven live updates. The current run passed 107 backend tests (including the optional two-session HTTP transport check) and 26 Node DOM tests. UI checks include effective-date fields, cutoff date selection, draft/QR preservation, photo previews, reconnects, late receipts, and visible zero counts. Earlier desktop and 400-pixel checks covered Late Employees, Employee workspace, DTR and request layouts. Disposable XAMPP databases verified nonempty-schema migration/downgrade/upgrade, preserved identities/payroll snapshots, late/duplicate scans, HR recalculation, one-day preview proration/finalization rejection, dated default-shift resolution, and recorded-versus-deductible seconds saved with their monetary amount and PDF payslip. Larger concurrent MySQL load, physical scanner/phone, and team acceptance checks remain for your devices. All page routes were checked through Flask's HTTP test client.
+The integration tests exercise the real Flask request lifecycle with CSRF protection enabled, using isolated SQLite databases. Shared fixtures use a fixed clock, with separate checks for month ends, leap years, shift boundaries, and year rollover. They cover protected screens, ownership, QR safeguards, leave, exact lateness, HR corrections (including clearing old checkout totals), cutoff validation/proration, default-shift history, reviewed deduction basis, grace treatment, excessive-delay safeguards, payroll snapshots/locks, reports, and commit-driven live updates. The current run passed 125 backend tests (including the optional two-session HTTP transport check) and 29 Node DOM tests. UI checks include effective-date fields, cutoff date selection, draft/QR preservation, employee multipart uploads, photo previews/removal, reconnects, late receipts, and visible zero counts. Employee media checks cover supported formats, invalid files/size, ownership, storage failure rollback, legacy conversion, private ID fields, idempotent seed adoption, preserved financial snapshots and media backup recovery. A disposable MySQL database also verified migration, backup/restore with actual media, unchanged QR validity after photo changes, late Time In/Time Out, duplicate rejection, payroll policy defaults and protected pages. The S3 adapter is checked with a mocked client; live cloud storage and the updated responsive layout still need team acceptance testing. Earlier desktop and 400-pixel checks covered Late Employees, Employee workspace, DTR and request layouts. Disposable XAMPP databases verified nonempty-schema migration/downgrade/upgrade, preserved identities/payroll snapshots, late/duplicate scans, HR recalculation, one-day preview proration/finalization rejection, dated default-shift resolution, and recorded-versus-deductible seconds saved with their monetary amount and PDF payslip. Larger concurrent MySQL load, physical scanner/phone, and team acceptance checks remain for your devices. All page routes were checked through Flask's HTTP test client.
 
 Optional UI tests (Node 26 on this development computer; Node is unnecessary to run the HRMS):
 

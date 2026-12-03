@@ -1,6 +1,7 @@
 import io
 import re
 import unittest
+from tempfile import TemporaryDirectory
 from calendar import monthrange
 from datetime import datetime, time, timedelta
 from unittest.mock import patch
@@ -33,7 +34,8 @@ class IsolatedRequestClient(FlaskClient):
 class WorkForceTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(frozen_time())
-        self.app = create_app({"TESTING": True, "SECRET_KEY": "testing-key-with-at-least-32-characters",
+        media_directory = self.enterContext(TemporaryDirectory(prefix="workforce-photos-"))
+        self.app = create_app({"TESTING": True, "MEDIA_ROOT": media_directory, "SECRET_KEY": "testing-key-with-at-least-32-characters",
             "SQLALCHEMY_DATABASE_URI": "sqlite://", "QR_BASE_URL": "http://192.168.1.20:5000"})
         self.context = self.app.app_context()
         self.context.push()
@@ -550,16 +552,16 @@ class WorkForceTests(unittest.TestCase):
             response = self.upload_profile(user_id=str(other_id))
             self.assertEqual(response.status_code, 200, response.json)
             db.session.refresh(own)
-            self.assertTrue(own.photo.startswith("data:image/jpeg;base64,"))
+            self.assertTrue(own.photo.startswith("media:"))
             self.assertEqual(db.session.get(User, other_id).photo, old_photo)
-            self.assertIn(own.photo, self.client.get("/profile").get_data(as_text=True))
+            self.assertIn(own.avatar_photo, self.client.get("/profile").get_data(as_text=True))
             live = self.client.get("/api/live-view?page=profile")
             self.assertEqual(live.status_code, 200)
-            self.assertIn(own.photo, live.json["identity_html"])
+            self.assertIn(own.avatar_photo, live.json["identity_html"])
             if own.employee:
                 self.assertEqual(own.employee.photo, own.photo)
                 card = self.client.get("/api/id/live/" + own.employee.public_id).json["html"]
-                self.assertIn(own.photo, card)
+                self.assertIn(own.avatar_photo, card)
                 self.assertNotIn(own.email, card)
             self.assertEqual(self.post("/api/profile/photo/remove").status_code, 200)
             db.session.refresh(own)
@@ -573,7 +575,7 @@ class WorkForceTests(unittest.TestCase):
         original = admin.photo
         for invalid in [b"<svg onload='alert(1)'></svg>", b"not an image"]:
             self.assertEqual(self.upload_profile(invalid).status_code, 400)
-        oversized = self.client.post("/api/profile/photo", data=b"x" * (4 * 1024 * 1024 + 1),
+        oversized = self.client.post("/api/profile/photo", data=b"x" * (4 * 1024 * 1024 + 64 * 1024 + 1),
             content_type="application/octet-stream", headers={"X-CSRFToken": self.csrf()})
         self.assertEqual(oversized.status_code, 413)
         oversized.close()
@@ -601,7 +603,7 @@ class WorkForceTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/live-view?page=../../.env").status_code, 404)
         filtered = self.client.get("/api/live-view?page=employees&q=Test+Person").json["html"]
         self.assertIn("Test Person", filtered)
-        self.assertNotIn("Isabella Reyes", filtered)
+        self.assertNotIn("Rusty Cortez Lopez", filtered)
         self.as_role("employee@workforce.com")
         own = db.session.scalar(select(Employee).where(Employee.email == "employee@workforce.com"))
         for page in ["portal", "attendance", "schedules", "leave", "payroll", "profile"]:
@@ -705,7 +707,7 @@ class WorkForceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("event: change", next(iterator).decode())
                 identity = phone.get(endpoint).json["identity_html"]
-                self.assertIn("data:image/jpeg;base64,", identity)
+                self.assertIn("/media/employee/", identity)
                 self.assertNotIn(self.employee.email, identity)
                 self.assertEqual(phone.post(endpoint, json={"action": "Time In"}, headers={"X-CSRFToken": csrf}).status_code, 200)
                 self.assertIn("event: access", next(iterator).decode())

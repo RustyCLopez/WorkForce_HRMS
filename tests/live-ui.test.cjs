@@ -625,3 +625,63 @@ test("payroll preview explains unresolved attendance and requires review to fina
   document.querySelector("#pay-review button").click();
   assert.equal(form.elements.overtime_hours.value, "0.7500");
 });
+
+function employeePhotoFields(document, form) {
+  form.insertAdjacentHTML("afterbegin", `<div data-photo-picker><div class="profile-preview"><img data-photo-preview hidden><span data-photo-hint>No photo</span></div><input name="photo" type="file" data-photo-file><label hidden><input name="remove_photo" type="checkbox" data-photo-remove>Remove photo</label></div>`);
+  return form.querySelector("[data-photo-picker]");
+}
+
+test("employee editor loads the current photo, previews replacements, and restores removal state", async t => {
+  const { window } = setup(t);
+  const document = window.document;
+  const form = document.getElementById("employee-form");
+  const picker = employeePhotoFields(document, form);
+  const originalFetch = window.fetch;
+  window.fetch = async (url, options) => String(url) === "/api/employees/99"
+    ? { ok: true, json: async () => ({ id: 99, name: "Rusty Cortez Lopez", photo: "/media/employee/public/current.jpg" }) }
+    : originalFetch(url, options);
+  const button = document.createElement("button"); button.dataset.editEmployee = "99"; document.body.append(button);
+  button.click(); await delay(20);
+  assert.equal(picker.querySelector("[data-photo-preview]").getAttribute("src"), "/media/employee/public/current.jpg");
+  assert.equal(picker.querySelector("[data-photo-remove]").closest("label").hidden, false);
+  const file = new window.File(["image bytes"], "photo.webp", { type: "image/webp" });
+  const input = picker.querySelector("[data-photo-file]");
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  input.dispatchEvent(new window.Event("change", { bubbles: true })); await delay(30);
+  assert.match(picker.querySelector("[data-photo-preview]").src, /^data:image\/webp;base64,/);
+  const remove = picker.querySelector("[data-photo-remove]");
+  remove.checked = true; remove.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(picker.querySelector("[data-photo-preview]").hidden, true);
+  remove.checked = false; remove.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(picker.querySelector("[data-photo-preview]").getAttribute("src"), "/media/employee/public/current.jpg");
+});
+
+test("employee form sends multipart photo and contact fields without changing other JSON forms", async t => {
+  const { window, requests } = setup(t);
+  const form = window.document.getElementById("employee-form");
+  form.dataset.apiForm = ""; form.enctype = "multipart/form-data"; form.action = "/api/employees";
+  employeePhotoFields(window.document, form);
+  form.insertAdjacentHTML("beforeend", '<input name="contact_number" value="09123456789"><button>Save employee</button>');
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); await delay(20);
+  const request = requests.find(r => r.url.endsWith("/api/employees"));
+  assert.ok(request.options.body instanceof window.FormData);
+  assert.equal(request.options.body.get("contact_number"), "09123456789");
+  assert.equal(request.options.headers["Content-Type"], undefined);
+  assert.ok(request.options.headers["X-CSRFToken"]);
+});
+
+test("employee photo picker rejects unsupported images and retains current preview during live updates", async t => {
+  const { window, state } = setup(t);
+  const form = window.document.getElementById("employee-form");
+  const picker = employeePhotoFields(window.document, form);
+  picker.dataset.currentPhoto = "/media/current.jpg";
+  const input = picker.querySelector("[data-photo-file]");
+  Object.defineProperty(input, "files", { value: [new window.File(["bad"], "script.svg", { type: "image/svg+xml" })] });
+  input.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.match(window.document.getElementById("toast").textContent, /Choose a JPG/);
+  window.document.getElementById("employee-dialog").showModal();
+  state.html = '<p>New employee directory</p>';
+  await window.WorkForceLive.refresh();
+  assert.equal(picker.querySelector("[data-photo-preview]").getAttribute("src"), "/media/current.jpg");
+  assert.equal(form.elements.name.value, "Unsaved employee draft");
+});

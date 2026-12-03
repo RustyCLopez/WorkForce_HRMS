@@ -36,7 +36,13 @@ def create_app(test_config=None):
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
-        MAX_CONTENT_LENGTH=4 * 1024 * 1024,
+        MAX_CONTENT_LENGTH=4 * 1024 * 1024 + 64 * 1024,
+        MEDIA_STORAGE_BACKEND=os.getenv("MEDIA_STORAGE_BACKEND", "filesystem"),
+        MEDIA_ROOT=os.getenv("MEDIA_ROOT") or str(Path(app.instance_path) / "media"),
+        MEDIA_S3_BUCKET=os.getenv("MEDIA_S3_BUCKET", ""),
+        MEDIA_S3_ENDPOINT_URL=os.getenv("MEDIA_S3_ENDPOINT_URL", ""),
+        MEDIA_S3_REGION=os.getenv("MEDIA_S3_REGION", ""),
+        MEDIA_S3_PREFIX=os.getenv("MEDIA_S3_PREFIX", "workforce/photos"),
         QR_EXPIRY_SECONDS=int(os.getenv("QR_EXPIRY_SECONDS", "300")),
         SCAN_COOLDOWN_SECONDS=int(os.getenv("SCAN_COOLDOWN_SECONDS", "60")),
         QR_BASE_URL=os.getenv("QR_BASE_URL", ""),
@@ -79,6 +85,10 @@ def create_app(test_config=None):
     app.register_blueprint(workflows)
     from .backup import register_backup_commands
     register_backup_commands(app)
+    from .media import register_media
+    register_media(app)
+    from .sample_data import register_sample_commands
+    register_sample_commands(app)
 
     @login_manager.user_loader
     def load_user(user_id):

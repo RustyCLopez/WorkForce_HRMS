@@ -1,0 +1,2 @@
+# Optional: private S3-compatible photo storage for hosts without persistent disks.
+boto3>=1.40,<2

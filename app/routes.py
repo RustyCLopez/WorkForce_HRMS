@@ -15,7 +15,6 @@ import qrcode.image.svg
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import generate_csrf
-from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import joinedload
 from werkzeug.datastructures import MultiDict
@@ -23,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import db
 from .forms import EmployeeForm, LeaveForm, LoginForm
+from .media import save_upload
 from .models import Attendance, AuditLog, CorrectionRequest, DefaultShiftHistory, Employee, LeaveRequest, Notification, OvertimeRequest, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
 from .realtime import event_stream, live_response
 from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, prime_shift_cache, read_date, record_scan, refresh_attendance, shift_for, shift_ranges, shift_window, super_required, to_utc
@@ -99,7 +99,7 @@ def employee_json(employee):
             "department": employee.department, "position": employee.position, "status": employee.status,
             "salary": float(employee.salary), "hired_on": employee.hired_on.isoformat(),
             "employment_type": employee.employment_type, "shift_id": employee.shift_id,
-            "public_id": employee.public_id, "photo": employee.photo,
+            "public_id": employee.public_id, "photo": employee.photo_url, "contact_number": employee.contact_number,
             "default_shift_history": [{"effective_from": str(row.effective_from) if row.effective_from.year>1000 else "Original default",
                 "shift":row.shift.name if row.shift else "No shift", "reason":row.reason} for row in history]}
 
@@ -408,6 +408,8 @@ def save_employee(employee_id=None):
     for name in ("number", "name", "department", "position", "hired_on", "employment_type", "status"):
         setattr(employee, name, getattr(form, name).data)
     employee.email = email
+    if "contact_number" in data:
+        employee.contact_number = form.contact_number.data or None
     employee.salary = money(form.salary.data, "salary", minimum=1)
     if employee.user:
         conflict_user = db.session.scalar(select(User).where(User.email == email, User.id != employee.user_id))
@@ -429,6 +431,16 @@ def save_employee(employee_id=None):
                 account.password_hash = generate_password_hash(form.password.data)
         elif form.password.data:
             employee.user = User(name=employee.name, email=email, role="employee", active=employee.status == "Active", password_hash=generate_password_hash(form.password.data))
+    upload = request.files.get("photo")
+    remove_photo = data.get("remove_photo") in (True, "true", "on", "1")
+    if upload and remove_photo:
+        abort(400, "Choose a new photo or remove the current photo, then save.")
+    if upload:
+        employee.photo = save_upload(upload)
+    elif remove_photo:
+        employee.photo = None
+    if employee.user:
+        employee.user.photo = employee.photo
     db.session.add(employee)
     db.session.flush()
     if not employee_id:
@@ -460,36 +472,29 @@ def deactivate_employee(employee_id):
 @web.post("/api/employees/<int:employee_id>/photo")
 @hr_required
 def employee_photo(employee_id):
-    employee = db.get_or_404(Employee, employee_id)
+    employee = db.session.scalar(select(Employee).where(Employee.id == employee_id).with_for_update()
+        .execution_options(populate_existing=True))
+    if employee is None:
+        abort(404)
     if employee.user and employee.user.role != "employee" and current_user.role != "super_admin":
         abort(403, "Only a Super Admin may update a photo linked to an administrator account.")
-    employee.photo = normalized_photo(request.files.get("photo"))
+    upload = request.files.get("photo")
+    remove = request.form.get("remove_photo") in {"on", "1", "true"}
+    if remove and upload:
+        abort(400, "Choose a new photo or remove the current photo, then save.")
+    employee.photo = None if remove else save_upload(upload)
     if employee.user:
         employee.user.photo = employee.photo
-    audit("Employee photo updated", f"Employee {employee.number}")
+    audit("Employee photo removed" if remove else "Employee photo updated", f"Employee {employee.number}")
     db.session.commit()
-    return jsonify(message="Employee photo updated.")
-
-
-def normalized_photo(upload):
-    if not upload:
-        abort(400, "Choose a PNG, JPG, or WebP photo.")
-    try:
-        with Image.open(upload.stream) as image:
-            if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 16000000:
-                abort(400, "Use a PNG, JPG, or WebP image smaller than 16 megapixels.")
-            image = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), (240, 240))
-            output = io.BytesIO()
-            image.save(output, format="JPEG", quality=85)
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
-        abort(400, "That file is not a supported image.")
-    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode()
+    return jsonify(message="Employee photo removed." if remove else "Employee photo updated.")
 
 
 @web.post("/api/profile/photo")
 @login_required
 def own_profile_photo():
-    current_user.photo = normalized_photo(request.files.get("photo"))
+    lock_profile()
+    current_user.photo = save_upload(request.files.get("photo"))
     if current_user.employee:
         current_user.employee.photo = current_user.photo
     audit("Profile photo updated", f"User {current_user.id}", after={"has_photo": True})
@@ -500,12 +505,24 @@ def own_profile_photo():
 @web.post("/api/profile/photo/remove")
 @login_required
 def remove_profile_photo():
+    lock_profile()
     current_user.photo = None
     if current_user.employee:
         current_user.employee.photo = None
     audit("Profile photo removed", f"User {current_user.id}", after={"has_photo": False})
     db.session.commit()
     return jsonify(message="Your profile photo has been removed.")
+
+
+def lock_profile():
+    # Match employee-editor lock order so simultaneous HR/self-service updates
+    # leave both references pointing to the same committed photo.
+    employee_id = db.session.scalar(select(Employee.id).where(Employee.user_id == current_user.id))
+    if employee_id:
+        db.session.scalar(select(Employee).where(Employee.id == employee_id).with_for_update()
+            .execution_options(populate_existing=True))
+    db.session.scalar(select(User).where(User.id == current_user.id).with_for_update()
+        .execution_options(populate_existing=True))
 
 
 @web.post("/api/qr/<int:employee_id>")

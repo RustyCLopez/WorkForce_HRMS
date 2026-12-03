@@ -1,0 +1,7 @@
+{% from 'macros.html' import icon, photo_picker %}
+<dialog id="photo-dialog"><form data-upload-form id="photo-form" enctype="multipart/form-data">
+  <div class="dialog-heading"><div><span class="eyebrow">EMPLOYEE DIGITAL ID</span><h2>Update employee photo</h2><p id="photo-employee-name" class="form-hint"></p></div><button type="button" class="icon-button" data-close aria-label="Close">{{ icon('close') }}</button></div>
+  {{ photo_picker('directory') }}
+  <p class="form-hint">Changes appear on the employee's ID and connected records. Existing QR codes stay valid.</p>
+  <div class="dialog-actions"><button type="button" class="button secondary" data-close>Cancel</button><button class="button">Save photo</button></div>
+</form></dialog>
