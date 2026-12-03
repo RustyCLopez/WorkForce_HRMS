@@ -40,7 +40,7 @@ def create_app(test_config=None):
         QR_EXPIRY_SECONDS=int(os.getenv("QR_EXPIRY_SECONDS", "300")),
         SCAN_COOLDOWN_SECONDS=int(os.getenv("SCAN_COOLDOWN_SECONDS", "60")),
         QR_BASE_URL=os.getenv("QR_BASE_URL", ""),
-        REALTIME_HEARTBEAT_SECONDS=12,
+        REALTIME_HEARTBEAT_SECONDS=3,
         REALTIME_STREAM_SECONDS=30,
     )
     if test_config:

@@ -120,6 +120,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_correction_changes_attendance_only_on_approval(self):
         own = db.session.scalar(select(Employee).where(Employee.email == 'employee@workforce.com'))
+        # This scenario needs an unlocked cutoff, regardless of today's month.
+        db.session.query(Payroll).filter_by(employee_id=own.id).delete()
+        db.session.commit()
         day = local_date() - timedelta(days=15)
         self.as_role('employee@workforce.com')
         data = {'employee_id': own.id, 'date': str(day), 'category': 'Missed scan', 'time_in': f'{day}T08:00',
@@ -197,7 +200,9 @@ class WorkflowTests(unittest.TestCase):
             'category': 'Missed scan', 'time_in': str(row.shift_date)+'T08:00', 'reason': 'This shift is already in finalized payroll.'}).status_code, 409)
 
     def test_effective_rates_and_absence_policy_apply_by_cutoff(self):
-        day = local_date() - timedelta(days=4)
+        # Isolate effective-date behavior from finalized fixture payslips and month boundaries.
+        db.session.query(Payroll).delete()
+        day = local_date().replace(day=1) - timedelta(days=10)
         self.employee.hired_on = day - timedelta(days=5)
         db.session.commit()
         rates = deepcopy(DEFAULT_RATES)

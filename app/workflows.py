@@ -14,7 +14,7 @@ from .routes import employee_query, integer, owned_query, payload, text_value
 from .services import (accessible_employee, audit, hr_required, local_date, local_time,
                        notify, read_date, to_utc)
 from .workflow_services import (CATEGORIES, apply_attendance_override, assert_unlocked,
-    attendance_snapshot, correction_times, dtr, leave_ledger, rate_configuration)
+    attendance_snapshot, correction_times, dtr, leave_ledgers, rate_configuration)
 
 workflows = Blueprint("workflows", __name__)
 
@@ -68,7 +68,7 @@ def workflow_context(page, employees):
                        selected_request_employee=employee_id, correction_categories=CATEGORIES)
     elif page == "leave":
         year = integer(request.args.get("year", local_date().year), "leave year", 2000, 2200)
-        context.update(leave_year=year, ledgers=[leave_ledger(employee, year) for employee in employees])
+        context.update(leave_year=year, ledgers=leave_ledgers(employees, year))
     elif page == "schedules":
         query = owned_query(ShiftAssignment).order_by(ShiftAssignment.starts_on.desc(), ShiftAssignment.id.desc())
         pagination = paginate(query)

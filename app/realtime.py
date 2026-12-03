@@ -1,13 +1,35 @@
 """Commit-driven invalidations for the local, single-process WorkForce server."""
+import hashlib
 import json
 import threading
 import time
 import uuid
 
-from flask import Response, current_app, has_app_context
+from flask import Response, current_app, has_app_context, jsonify, request
+from flask_wtf.csrf import generate_csrf
 from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+
+
+def live_response(data):
+    """Conditional private views: always authorize first, then avoid unchanged payloads."""
+    def stable(value):
+        if isinstance(value, dict):
+            return {key: stable(item) for key, item in value.items()
+                    if key not in {"csrf_token", "updated_at", "server_time"}}
+        if isinstance(value, list):
+            return [stable(item) for item in value]
+        return value
+
+    from .services import local_time
+    from .models import utcnow
+    etag = hashlib.sha256(json.dumps(stable(data), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    response = jsonify(data) if not request.if_none_match.contains(etag) else Response(status=304)
+    response.set_etag(etag)
+    response.headers["X-CSRF-Token"] = generate_csrf()
+    response.headers["X-WorkForce-Time"] = local_time(utcnow(), "%I:%M:%S %p")
+    return response
 
 
 class ChangeBroker:
@@ -71,7 +93,7 @@ def event_stream(authorized):
     def generate():
         revision = broker.revision
         deadline = time.monotonic() + lifetime
-        yield "retry: 1500\n" + signal("change", revision)
+        yield "retry: 1000\n" + signal("change", revision)
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
             next_revision = broker.wait(revision, min(heartbeat, max(0, remaining)))

@@ -45,4 +45,4 @@
   <small class="id-privacy">Only basic work identity is displayed. Private records remain protected.</small>
 </main>
 {% endblock %}
-{% block dialogs %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js') }}" defer></script>{% elif employee %}<script src="{{ url_for('static', filename='id.js') }}" defer></script>{% endif %}{% endblock %}
+{% block dialogs %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js', v='4') }}" defer></script>{% elif employee %}<script src="{{ url_for('static', filename='id.js', v='4') }}" defer></script>{% endif %}{% endblock %}

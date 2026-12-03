@@ -10,11 +10,11 @@
   <title>{{ title|default('Welcome') }} · WorkForce</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='3') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='4') }}">
   <script src="{{ url_for('static', filename='vendor/morphdom-2.7.8.min.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='app.js', v='3') }}" defer></script>
-  <script src="{{ url_for('static', filename='live.js', v='3') }}" defer></script>
-  <script src="{{ url_for('static', filename='workspace.js', v='3') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js', v='4') }}" defer></script>
+  <script src="{{ url_for('static', filename='live.js', v='4') }}" defer></script>
+  <script src="{{ url_for('static', filename='workspace.js', v='4') }}" defer></script>
 </head>
 <body data-role="{{ current_user.role if not database_unavailable and not rendering_error and current_user.is_authenticated else '' }}" data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
 {% block layout %}
@@ -28,7 +28,7 @@
     <a class="nav-item {{ 'selected' if page=='dashboard' }}" {% if page=='dashboard' %}aria-current="page"{% endif %} href="{{ url_for('web.dashboard') }}">{{ icon('grid') }}<span>Command Center</span></a>
     <p class="nav-label">PEOPLE & OPERATIONS</p>
     {% for slug,label,glyph in [('employees','Employees','users'),('attendance','Attendance','clock'),('dtr','Daily Time Records','chart'),('requests','Work Requests','edit'),('schedules','Shift Scheduling','calendar'),('leave','Leave Management','leaf'),('payroll','Payroll','wallet')] %}
-    <a class="nav-item {{ 'selected' if page==slug }}" {% if page==slug %}aria-current="page"{% endif %} href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span>{% if slug=='leave' %}<span class="nav-count" data-count="pending">{{ counts.pending if counts is defined else ' ' }}</span>{% endif %}</a>
+    <a class="nav-item {{ 'selected' if page==slug }}" {% if page==slug %}aria-current="page"{% endif %} href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span>{% if slug=='leave' %}<span class="nav-count" data-count="pending">{{ counts.pending if counts is defined else ' ' }}</span>{% elif slug=='requests' %}<span class="nav-count" data-count="pending_requests">{{ counts.pending_requests if counts is defined else ' ' }}</span>{% endif %}</a>
     {% endfor %}
     <p class="nav-label">INSIGHTS & TOOLS</p>
     {% for slug,label,glyph in [('reports','Reports & Analytics','chart'),('scan-history','QR Scan History','qr')] %}<a class="nav-item {{ 'selected' if page==slug }}" {% if page==slug %}aria-current="page"{% endif %} href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
@@ -51,7 +51,7 @@
     <button class="icon-button mobile-menu" id="menu-toggle" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">{{ icon('menu') }}</button>
     <div class="breadcrumb"><span class="breadcrumb-workspace">{{ role_name }} workspace</span>{{ icon('chevron',13) }}<span>{{ title }}</span></div>
     <button class="workspace-search" type="button" data-open="workspace-search-dialog" aria-label="Find a page">{{ icon('search',18) }}<span>Find a page</span><kbd>Ctrl K</kbd></button>
-    <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} {{ today.strftime('%d %b %Y') }}</span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><a class="top-user" id="account-identity" href="{{ url_for('web.page',page='profile') }}" aria-label="Open your profile">{% include 'partials/user_identity.html' %}</a><form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
+    <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} <time id="workspace-date" datetime="{{ today }}">{{ today.strftime('%d %b %Y') }}</time></span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><a class="top-user" id="account-identity" href="{{ url_for('web.page',page='profile') }}" aria-label="Open your profile">{% include 'partials/user_identity.html' %}</a><form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
     <section class="notification-panel" id="notification-panel" hidden><div class="panel-heading"><h3>Notifications</h3><button class="text-button" id="mark-read">Mark all read</button></div><div id="notification-list"></div></section>
   </header>
   <main id="main">

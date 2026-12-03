@@ -5,10 +5,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
 
-from flask import abort, current_app, request
+from flask import abort, current_app, g, has_request_context, request
 from flask_login import current_user, login_required
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import select
+from sqlalchemy.orm import joinedload
 
 from . import db
 from .models import Attendance, AuditLog, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, ShiftAssignment, User, utcnow
@@ -98,7 +99,33 @@ def money(value, label="amount", minimum=0, maximum=10000000):
     return number.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def prime_shift_cache(employees, start, end):
+    """Resolve a roster or week in one query; cache only within read requests."""
+    if not has_request_context() or request.method not in {"GET", "HEAD"}:
+        return
+    cache = g.setdefault("workforce_shifts", {})
+    employees = list(employees)
+    if not employees:
+        return
+    assignments = db.session.scalars(select(ShiftAssignment).options(joinedload(ShiftAssignment.shift)).where(
+        ShiftAssignment.employee_id.in_([employee.id for employee in employees]),
+        ShiftAssignment.cancelled_at.is_(None), ShiftAssignment.starts_on <= end,
+        ShiftAssignment.ends_on >= start).order_by(ShiftAssignment.starts_on.desc())).all()
+    by_employee = {}
+    for assignment in assignments:
+        by_employee.setdefault(assignment.employee_id, []).append(assignment)
+    for employee in employees:
+        for offset in range((end - start).days + 1):
+            day = start + timedelta(days=offset)
+            cache[employee.id, day] = next((row.shift for row in by_employee.get(employee.id, [])
+                if row.starts_on <= day <= row.ends_on), employee.shift)
+
+
 def shift_for(employee, day):
+    if has_request_context() and request.method in {"GET", "HEAD"}:
+        cache = g.get("workforce_shifts", {})
+        if (employee.id, day) in cache:
+            return cache[employee.id, day]
     assignment = db.session.scalar(select(ShiftAssignment).where(
         ShiftAssignment.employee_id == employee.id, ShiftAssignment.cancelled_at.is_(None), ShiftAssignment.starts_on <= day,
         ShiftAssignment.ends_on >= day).order_by(ShiftAssignment.starts_on.desc()))

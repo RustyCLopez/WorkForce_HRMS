@@ -111,7 +111,10 @@ function formBusy(form, busy) {
   if (busy) {
     form.setAttribute("aria-busy", "true");
     $(".form-feedback", form)?.remove();
-  } else form.removeAttribute("aria-busy");
+  } else {
+    form.removeAttribute("aria-busy");
+    document.dispatchEvent(new CustomEvent("workforce:form-idle"));
+  }
   for (const button of form.querySelectorAll('button:not([type="button"])')) {
     button.disabled = busy;
     if (busy) button.setAttribute("aria-busy", "true"); else button.removeAttribute("aria-busy");
@@ -169,12 +172,30 @@ on("click", "[data-edit-employee]", async (event, button) => {
 });
 
 let activeEmployeeQR;
+let watchedQR = null;
 let qrInFlight = false;
+window.WorkForceQR = {
+  token: () => watchedQR?.token,
+  update(next) {
+    if (!next || !watchedQR || next.token !== watchedQR.token || next.ready) return;
+    const { container, employeeId, personal } = watchedQR;
+    clearInterval(qrTimer);
+    watchedQR = null;
+    const note = make("p", "phone-qr-hint", next.consumed
+      ? "Attendance recorded. Generate a fresh QR for the next action."
+      : next.message || "This QR is no longer available. Generate a fresh QR.");
+    const fresh = make("button", "button secondary small-button", "Generate a fresh QR");
+    fresh.type = "button";
+    fresh.addEventListener("click", () => renderQR(employeeId, personal));
+    container.replaceChildren(note, fresh);
+  },
+};
 $("#open-phone-qr")?.addEventListener("click", () => {
   if (qrInFlight) return;
   $("#qr-content").replaceChildren(make("p", "phone-qr-hint", "Choose an employee and generate their QR. They can scan it with their phone camera."));
   $("#qr-refresh").disabled = true;
   activeEmployeeQR = null;
+  watchedQR = null;
 });
 $("#phone-qr-form")?.addEventListener("submit", async event => {
   event.preventDefault();
@@ -190,6 +211,7 @@ $("#phone-qr-form")?.addEventListener("submit", async event => {
 $("#qr-employee")?.addEventListener("change", () => {
   clearInterval(qrTimer);
   activeEmployeeQR = null;
+  watchedQR = null;
   $("#qr-refresh").disabled = true;
   $("#qr-content").replaceChildren();
 });
@@ -202,6 +224,7 @@ async function renderQR(employeeId, personal = false) {
   if (employeeSelect) employeeSelect.disabled = true;
   const container = $(personal ? "#personal-qr" : "#qr-content");
   container.replaceChildren(make("p", "muted", "Generating a secure QR code…"));
+  watchedQR = null;
   clearInterval(qrTimer);
   try {
     const result = await api(`/api/qr/${employeeId}`);
@@ -228,17 +251,19 @@ async function renderQR(employeeId, personal = false) {
       container.append(refresh);
     }
     const expires = Date.parse(result.expires_at);
+    watchedQR = { token: result.token || new URL(result.url).pathname.split("/verify/")[1], container, employeeId, personal };
     const tick = () => {
       const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
       countdown.textContent = seconds ? `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} · Valid for one attendance scan` : "This code expired. Generate a fresh QR.";
-      if (!seconds) { image.style.opacity = ".2"; clearInterval(qrTimer); }
+      if (!seconds) window.WorkForceQR.update({ token: watchedQR?.token, ready: false, message: "This code expired. Generate a fresh QR." });
     };
-    tick(); qrTimer = setInterval(tick, 1000);
+    tick(); if (watchedQR) qrTimer = setInterval(tick, 1000);
   } catch (error) { container.replaceChildren(make("p", "field-error", error.message)); }
   finally {
     qrInFlight = false;
     if (refreshButton) refreshButton.disabled = !activeEmployeeQR;
     if (employeeSelect) employeeSelect.disabled = false;
+    refreshSnapshot();
   }
 }
 on("click", "[data-qr]", (event, button) => {
@@ -247,7 +272,7 @@ on("click", "[data-qr]", (event, button) => {
   openDialog("qr-dialog"); renderQR(activeEmployeeQR);
 });
 $("#qr-refresh")?.addEventListener("click", () => { if (activeEmployeeQR) renderQR(activeEmployeeQR); });
-$("#qr-dialog")?.addEventListener("close", () => clearInterval(qrTimer));
+$("#qr-dialog")?.addEventListener("close", () => { clearInterval(qrTimer); watchedQR = null; });
 on("click", "[data-personal-qr]", (event, button) => renderQR(button.dataset.personalQr, true));
 on("click", "[data-photo]", (event, button) => {
   $("#photo-form").action = `/api/employees/${button.dataset.photo}/photo`;
@@ -416,9 +441,11 @@ async function refreshSnapshot() {
   return window.WorkForceLive?.refresh();
 }
 
-document.addEventListener("workforce:updated", () => {
+function refreshOpenPayroll() {
   if ($("#payroll-dialog")?.open) schedulePayrollPreview();
-});
+}
+document.addEventListener("workforce:updated", refreshOpenPayroll);
+document.addEventListener("workforce:clock", refreshOpenPayroll);
 
 const savedFlash = sessionStorage.getItem("workforce-flash");
 if (savedFlash) { sessionStorage.removeItem("workforce-flash"); toast(savedFlash); }

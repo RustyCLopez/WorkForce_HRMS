@@ -37,8 +37,22 @@ def rate_configuration(day):
 
 
 def leave_ledger(employee, year):
-    leaves = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
+    return leave_ledgers([employee], year)[0]
+
+
+def leave_ledgers(employees, year):
+    employees = list(employees)
+    if not employees:
+        return []
+    leaves = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id.in_([employee.id for employee in employees]),
         LeaveRequest.starts_on >= date(year, 1, 1), LeaveRequest.starts_on <= date(year, 12, 31))).all()
+    by_employee = {}
+    for row in leaves:
+        by_employee.setdefault(row.employee_id, []).append(row)
+    return [_leave_ledger(employee, year, by_employee.get(employee.id, [])) for employee in employees]
+
+
+def _leave_ledger(employee, year, leaves):
     paid = [row for row in leaves if row.kind != "Unpaid"]
     used = sum(row.days for row in paid if row.status == "Approved")
     reserved = sum(row.days for row in paid if row.status == "Pending")

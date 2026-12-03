@@ -16,15 +16,16 @@ from flask import Blueprint, abort, current_app, flash, jsonify, redirect, rende
 from flask_login import current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import generate_csrf
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import joinedload
 from werkzeug.datastructures import MultiDict
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import db
 from .forms import EmployeeForm, LeaveForm, LoginForm
-from .models import Attendance, AuditLog, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
-from .realtime import event_stream
-from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, read_date, record_scan, refresh_attendance, shift_for, shift_window, super_required, to_utc
+from .models import Attendance, AuditLog, CorrectionRequest, Employee, LeaveRequest, Notification, OvertimeRequest, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
+from .realtime import event_stream, live_response
+from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, prime_shift_cache, read_date, record_scan, refresh_attendance, shift_for, shift_window, super_required, to_utc
 
 web = Blueprint("web", __name__)
 PAGES = {
@@ -78,7 +79,7 @@ def validate_form(form_class, data):
 
 
 def employee_query():
-    query = select(Employee)
+    query = select(Employee).options(joinedload(Employee.shift))
     if not current_user.is_hr:
         query = query.where(Employee.user_id == current_user.id)
     return query.order_by(Employee.name)
@@ -140,10 +141,18 @@ def logout():
     return redirect(url_for("web.login"))
 
 
+def pending_counts():
+    def count(model):
+        return select(func.count()).select_from(model).where(model.status == "Pending").scalar_subquery()
+    row = db.session.execute(select(count(LeaveRequest), count(OvertimeRequest) + count(CorrectionRequest))).one()
+    return {"pending": row[0], "pending_requests": row[1]}
+
+
 def dashboard_data():
     employees = db.session.scalars(employee_query()).all()
     active = [e for e in employees if e.status == "Active"]
     day = local_date()
+    prime_shift_cache(active, day, day)
     records = db.session.scalars(owned_query(Attendance).where(Attendance.shift_date == day)).all()
     leaves = db.session.scalars(owned_query(LeaveRequest).where(LeaveRequest.status == "Approved",
         LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day)).all()
@@ -158,8 +167,9 @@ def dashboard_data():
                 absent += 1
     counts = {"employees": len(employees), "active": len(active), "present": len(records),
         "late": sum(r.status == "Late" for r in records), "absent": absent, "leave": len(on_leave),
-        "pending": db.session.query(LeaveRequest).filter_by(status="Pending").count() if current_user.is_hr else 0,
         "clocked_out": sum(r.time_out is not None for r in records)}
+    if current_user.is_hr:
+        counts.update(pending_counts())
     departments = Counter(e.department for e in active)
     latest_scans = db.session.scalars(owned_query(ScanLog).order_by(ScanLog.id.desc()).limit(6)).all()
     payrolls = db.session.scalars(owned_query(Payroll).where(Payroll.ends_on >= day.replace(day=1))).all()
@@ -171,6 +181,7 @@ def dashboard_data():
 
 def attendance_context(day, q="", status=""):
     employees = db.session.scalars(employee_query()).all()
+    prime_shift_cache(employees, day, day)
     records = db.session.scalars(owned_query(Attendance).where(Attendance.shift_date == day).order_by(Attendance.time_in.desc())).all()
     recorded = {r.employee_id for r in records}
     leave_ids = set(db.session.scalars(select(LeaveRequest.employee_id).where(LeaveRequest.status == "Approved",
@@ -241,6 +252,7 @@ def module_context(page):
     elif page == "schedules":
         monday = selected_date - timedelta(days=selected_date.weekday())
         context["week_days"] = [monday + timedelta(days=i) for i in range(7)]
+        prime_shift_cache(employees, monday, monday + timedelta(days=6))
         context["shift_for"] = shift_for
     elif page == "leave":
         year = integer(request.args.get("year", local_date().year), "leave year", 2000, 2200)
@@ -277,15 +289,16 @@ def snapshot():
     return jsonify(snapshot_data())
 
 
-def snapshot_data(summary=None):
+def snapshot_data(summary=None, include_dashboard=True):
     notifications = db.session.scalars(select(Notification).where(Notification.user_id == current_user.id).order_by(Notification.id.desc()).limit(12)).all()
     result = {"notifications": [{"id": n.id, "title": n.title, "message": n.message, "read": n.read, "time": local_time(n.created_at)} for n in notifications],
               "unread": db.session.query(Notification).filter_by(user_id=current_user.id, read=False).count(), "updated_at": local_time(utcnow(), "%I:%M:%S %p")}
     if current_user.is_hr:
-        data = summary if summary and "counts" in summary else dashboard_data()
-        result["counts"] = data["counts"]
-        result["departments"] = list(data["departments"].items())
-        result["scans"] = [{"name": s.employee.name if s.employee else "Unknown QR", "outcome": s.outcome, "time": local_time(s.created_at)} for s in data["recent_scans"]]
+        data = summary if summary and "counts" in summary else dashboard_data() if include_dashboard else None
+        result["counts"] = data["counts"] if data else pending_counts()
+        if data:
+            result["departments"] = list(data["departments"].items())
+            result["scans"] = [{"name": s.employee.name if s.employee else "Unknown QR", "outcome": s.outcome, "time": local_time(s.created_at)} for s in data["recent_scans"]]
     return result
 
 
@@ -302,19 +315,30 @@ def live_view():
     page_name = request.args.get("page", "dashboard")
     context = module_context(page_name)
     content_template = "partials/dashboard_content.html" if page_name == "dashboard" else f"modules/{page_name}.html"
-    result = snapshot_data(context)
+    result = snapshot_data(context, include_dashboard=False)
     result.update(
         html=render_template("partials/live_content.html", content_template=content_template, **context),
         identity_html=render_template("partials/user_identity.html"),
         role=current_user.role,
+        revision=current_app.extensions["workforce_realtime"].revision,
+        date_label=local_date().strftime("%d %b %Y"), today=local_date().isoformat(), year=local_date().year,
         csrf_token=generate_csrf(),
         options={
             "employees": [{"id": e.id, "label": f"{e.name} · {e.number}", **({"salary": float(e.salary)} if current_user.is_hr else {})}
                           for e in context["employees"] if e.status == "Active"],
+            "employee_filters": [{"id": e.id, "label": f"{e.name} · {e.number}"} for e in context["employees"]],
+            "departments": [{"id": value, "label": value} for value in context["departments"]],
             "shifts": [{"id": shift.id, "label": f"{shift.name} · {shift.start:%H:%M} – {shift.end:%H:%M}"} for shift in context["shifts"]],
         },
     )
-    return jsonify(result)
+    watched = request.args.get("watch_qr", "")[:2000]
+    if watched:
+        employee, qr, outcome, detail = inspect_qr(watched)
+        if employee:
+            accessible_employee(employee.id)
+        result["qr_status"] = {"token": watched, "ready": not outcome, "outcome": outcome,
+                               "message": detail, "consumed": bool(qr and qr.consumed_at)}
+    return live_response(result)
 
 
 @web.get("/api/attendance/live")
@@ -570,8 +594,9 @@ def phone_attendance(token):
     employee, qr, outcome, detail, receipt = phone_qr_context(token)
     if outcome and not receipt:
         return jsonify(error=detail, outcome=outcome, qr_ready=False), 410
-    return jsonify(identity_html=phone_identity(employee), state=phone_attendance_state(employee, qr_ready=not outcome,
-        message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None))
+    return live_response(dict(identity_html=phone_identity(employee), csrf_token=generate_csrf(),
+        state=phone_attendance_state(employee, qr_ready=not outcome,
+        message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None)))
 
 
 @web.get("/id/<public_id>")
@@ -587,7 +612,7 @@ def live_id(public_id):
     employee = db.session.scalar(select(Employee).where(Employee.public_id == public_id, Employee.status == "Active"))
     if not employee:
         abort(404)
-    return jsonify(html=phone_identity(employee))
+    return live_response(dict(html=phone_identity(employee)))
 
 
 @web.get("/api/id/events/<public_id>")

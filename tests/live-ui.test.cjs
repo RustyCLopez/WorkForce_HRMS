@@ -124,6 +124,153 @@ test("server-pushed invalidations update content and reconnect after a hidden ta
   assert.equal(FakeEventSource.instances.at(-1).readyState, FakeEventSource.OPEN);
 });
 
+test("unchanged live responses retain the view and renew the CSRF token", async t => {
+  const { window, state } = setup(t);
+  await window.WorkForceLive.refresh();
+  let sentHeaders;
+  let notModified = false;
+  window.fetch = async (url, options) => {
+    sentHeaders = options.headers;
+    return { ok: !notModified, status: notModified ? 304 : 200,
+      headers: new Map([["ETag", '"live-test"'], ["X-CSRF-Token", "renewed-csrf"], ["X-WorkForce-Time", "09:00:00 AM"]]),
+      json: async () => structuredClone(state) };
+  };
+  await window.WorkForceLive.refresh();
+  const row = window.document.querySelector("#records tr");
+  notModified = true;
+  await window.WorkForceLive.refresh();
+  assert.equal(sentHeaders["If-None-Match"], '"live-test"');
+  assert.equal(window.document.querySelector("#records tr"), row);
+  assert.equal(window.document.querySelector('meta[name="csrf-token"]').content, "renewed-csrf");
+  assert.match(window.document.getElementById("live-label").textContent, /09:00:00 AM/);
+});
+
+test("open dialogs receive new options while keeping the current selection and draft", async t => {
+  const { window, state } = setup(t);
+  await window.WorkForceLive.refresh();
+  const dialog = window.document.getElementById("employee-dialog");
+  const select = window.document.createElement("select");
+  select.name = "employee_id";
+  select.innerHTML = '<option value="1">Original person</option>';
+  dialog.querySelector("form").append(select);
+  dialog.showModal();
+  state.options.employees = [{ id: 1, label: "Updated person" }, { id: 2, label: "New person" }];
+  await window.WorkForceLive.refresh();
+  assert.equal(select.value, "1");
+  assert.equal(select.options.length, 2);
+  assert.equal(select.selectedOptions[0].textContent, "Updated person");
+  assert.equal(dialog.querySelector("input").value, "Unsaved employee draft");
+  select.focus();
+  state.options.employees.push({ id: 3, label: "Arrived while selecting" });
+  await window.WorkForceLive.refresh();
+  assert.equal(select.options.length, 2);
+  select.blur();
+  await delay(10);
+  assert.equal(select.options.length, 3);
+  assert.equal(select.value, "1");
+});
+
+test("offline connections stop fetching and resume immediately when the network returns", async t => {
+  const { window, state, requests, FakeEventSource } = setup(t);
+  await window.WorkForceLive.refresh();
+  let online = false;
+  Object.defineProperty(window.navigator, "onLine", { configurable: true, get: () => online });
+  window.dispatchEvent(new window.Event("offline"));
+  const count = requests.length;
+  assert.equal(FakeEventSource.instances.at(-1).readyState, FakeEventSource.CLOSED);
+  await window.WorkForceLive.refresh();
+  assert.equal(requests.length, count);
+  state.html = "<p>Recovered changes from another device</p>";
+  online = true;
+  window.dispatchEvent(new window.Event("online"));
+  await delay(20);
+  assert.match(window.document.getElementById("live-content").textContent, /Recovered changes/);
+  assert.equal(FakeEventSource.instances.at(-1).readyState, FakeEventSource.OPEN);
+});
+
+test("a consumed QR is removed from the computer without losing the rest of the view", async t => {
+  const { window, state } = setup(t);
+  await window.WorkForceLive.refresh();
+  const button = window.document.createElement("button");
+  button.dataset.personalQr = "1";
+  window.document.body.append(button);
+  const originalFetch = window.fetch;
+  window.fetch = async (url, options) => String(url) === "/api/qr/1"
+    ? { ok: true, json: async () => ({ token: "watched-token", phone_ready: true,
+      url: "http://192.168.1.20:5000/verify/watched-token", image: "data:image/svg+xml;base64,PHN2Zy8+",
+      expires_at: new Date(Date.now() + 300000).toISOString() }) } : originalFetch(url, options);
+  button.click();
+  await delay(20);
+  assert.ok(window.document.querySelector("#personal-qr img"));
+  state.qr_status = { token: "watched-token", ready: false, consumed: true };
+  await window.WorkForceLive.refresh();
+  assert.equal(window.document.querySelector("#personal-qr img"), null);
+  assert.match(window.document.getElementById("personal-qr").textContent, /Attendance recorded/);
+  assert.equal(window.WorkForceQR.token(), undefined);
+});
+
+test("live changes retain table scroll and expanded details on their original record", async t => {
+  const { window, state } = setup(t);
+  state.html = '<div class="table-scroll"><table><tbody><tr id="saved-payroll"><td><details><summary>Calculation</summary><p>Original values</p></details></td></tr></tbody></table></div>';
+  await window.WorkForceLive.refresh();
+  const region = window.document.querySelector(".table-scroll");
+  region.scrollLeft = 120;
+  window.document.querySelector("details").open = true;
+  state.html = state.html.replace('<tr id="saved-payroll">', '<tr id="new-payroll"><td>New payroll</td></tr><tr id="saved-payroll">').replace("Original values", "Updated values");
+  await window.WorkForceLive.refresh();
+  assert.equal(window.document.querySelector("#saved-payroll details").open, true);
+  assert.equal(window.document.querySelector(".table-scroll").scrollLeft, 120);
+  assert.match(window.document.querySelector("#saved-payroll").textContent, /Updated values/);
+});
+
+test("live headers and all pending counters change without a page reload", async t => {
+  const { window, state } = setup(t);
+  window.document.body.insertAdjacentHTML("beforeend", '<time id="workspace-date"></time><span id="workspace-year"></span><span data-count="pending_requests"></span>');
+  state.today = "2027-01-01"; state.date_label = "01 Jan 2027"; state.year = 2027;
+  state.counts.pending = 4; state.counts.pending_requests = 3;
+  await window.WorkForceLive.refresh();
+  assert.equal(window.document.getElementById("workspace-date").dateTime, "2027-01-01");
+  assert.equal(window.document.getElementById("workspace-year").textContent, "© 2027");
+  assert.equal(window.document.querySelector('[data-count="pending_requests"]').textContent, "3");
+  state.counts.pending_requests = 0;
+  await window.WorkForceLive.refresh();
+  assert.equal(window.document.querySelector('[data-count="pending_requests"]').hidden, true);
+});
+
+test("continuous server changes do not postpone visible updates indefinitely", async t => {
+  const { window, state, FakeEventSource } = setup(t);
+  await window.WorkForceLive.refresh();
+  state.html = "<p>Visible while more changes are still arriving</p>";
+  const source = FakeEventSource.instances.at(-1);
+  const timer = setInterval(() => source.emit("change"), 15);
+  t.after(() => clearInterval(timer));
+  await delay(140);
+  assert.match(window.document.getElementById("live-content").textContent, /Visible while more changes/);
+  clearInterval(timer);
+});
+
+test("a view skipped while saving is applied after the form becomes idle", async t => {
+  const { window, state } = setup(t);
+  await window.WorkForceLive.refresh();
+  let version = '"first"';
+  window.fetch = async (url, options) => {
+    const unchanged = options.headers?.["If-None-Match"] === version;
+    return { ok: !unchanged, status: unchanged ? 304 : 200, headers: new Map([["ETag", version]]),
+      json: async () => structuredClone(state) };
+  };
+  state.html = '<form id="saving-form"><input name="basis" value="old basis"><button>Save</button></form>';
+  await window.WorkForceLive.refresh();
+  const form = window.document.getElementById("saving-form");
+  window.formBusy(form, true);
+  state.html = state.html.replace("old basis", "new saved basis");
+  version = '"second"';
+  await window.WorkForceLive.refresh();
+  assert.equal(form.elements.basis.value, "old basis");
+  window.formBusy(form, false);
+  await delay(100);
+  assert.equal(window.document.getElementById("saving-form").elements.basis.value, "new saved basis");
+});
+
 test("all roles can preview and submit their photo without a page reload", async t => {
   for (const role of ["super_admin", "hr_admin", "employee"]) {
     const { window, state, requests } = setup(t, { role });

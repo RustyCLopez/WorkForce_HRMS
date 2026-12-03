@@ -741,17 +741,19 @@ class WorkForceTests(unittest.TestCase):
         self.assertEqual(self.post("/api/payroll/preview", self.payroll_data(overtime_hours=10)).status_code, 400)
 
     def test_payroll_finalization_reopen_pdf_and_overlap(self):
-        self.employee.hired_on = local_date().replace(day=1)
+        prior = local_date().replace(day=1) - timedelta(days=1)
+        self.employee.hired_on = prior.replace(day=1)
         db.session.commit()
-        response = self.post("/api/payroll", self.payroll_data(status="Finalized", review_confirmed=True))
+        data = self.payroll_data(starts_on=str(prior.replace(day=1)), ends_on=str(prior), status="Finalized", review_confirmed=True)
+        response = self.post("/api/payroll", data)
         self.assertEqual(response.status_code, 200, response.json)
         payroll_id = response.json["id"]
         pdf = self.client.get(f"/payslips/{payroll_id}.pdf")
         self.assertEqual(pdf.status_code, 200)
         self.assertTrue(pdf.data.startswith(b"%PDF"))
-        self.assertEqual(self.post("/api/payroll", self.payroll_data()).status_code, 409)
+        self.assertEqual(self.post("/api/payroll", dict(data, status="Draft")).status_code, 409)
         self.assertEqual(self.post(f"/api/payroll/{payroll_id}/reopen", {"reason": "Verified attendance needs correction."}).status_code, 200)
-        self.assertEqual(self.post("/api/payroll", self.payroll_data()).status_code, 200)
+        self.assertEqual(self.post("/api/payroll", dict(data, status="Draft")).status_code, 200)
         self.assertEqual(db.session.get(Payroll, payroll_id).status, "Draft")
         self.as_role("employee@workforce.com")
         self.assertEqual(self.client.get(f"/payslips/{payroll_id}.pdf").status_code, 403)
