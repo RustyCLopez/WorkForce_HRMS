@@ -186,7 +186,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.post('/api/payroll', data).status_code, 409)
 
     def test_finalized_payroll_has_full_snapshot_and_locks_requests(self):
-        row = self.recorded_shift(overtime=0)
+        # A one-day hire at month end still belongs to the canonical month cutoff.
+        day=local_date().replace(day=1)-timedelta(days=1)
+        row = self.recorded_shift(overtime=0,day=day)
+        self.employee.hired_on=day
+        db.session.commit()
         data = self.payroll_data(starts_on=str(row.shift_date), ends_on=str(row.shift_date), status='Finalized')
         self.assertEqual(self.post('/api/payroll', data).status_code, 400)
         response = self.post('/api/payroll', dict(data, review_confirmed=True))
@@ -216,7 +220,10 @@ class WorkflowTests(unittest.TestCase):
         db.session.add(LeaveRequest(employee_id=self.employee_id, kind='Unpaid', starts_on=day+timedelta(days=1),
             ends_on=day+timedelta(days=1), days=1, reason='Approved unpaid leave', status='Approved'))
         db.session.commit()
-        data = self.payroll_data(starts_on=str(day), ends_on=str(day+timedelta(days=1)))
+        end=local_date().replace(day=1)-timedelta(days=1)
+        for offset in range(2,(end-day).days+1):
+            self.recorded_shift(overtime=0,day=day+timedelta(days=offset))
+        data = self.payroll_data(starts_on=str(day), ends_on=str(end))
         preview = self.post('/api/payroll/preview', data)
         self.assertEqual(preview.status_code, 200, preview.json)
         self.assertAlmostEqual(preview.json['absence_deduction'], 1363.64)

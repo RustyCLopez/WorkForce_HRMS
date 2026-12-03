@@ -4,11 +4,12 @@ from datetime import date, datetime, timedelta
 
 from flask import abort
 from sqlalchemy import select
+from sqlalchemy.orm import joinedload
 
 from . import db
-from .models import (Attendance, CorrectionRequest, LeaveRequest, OvertimeRequest,
-                     Payroll, PayrollRateVersion, Setting, ShiftAssignment)
-from .services import local_date, local_now, shift_window
+from .models import (Attendance, CorrectionRequest, DefaultShiftHistory, LeaveRequest, OvertimeRequest,
+                     Payroll, PayrollRateVersion, Setting)
+from .services import local_date, local_now, shift_ranges, shift_window
 
 DEFAULT_POLICY = {"workdays_per_month": 22, "hours_per_day": 8,
                   "ordinary_ot_multiplier": 1.25,
@@ -16,6 +17,33 @@ DEFAULT_POLICY = {"workdays_per_month": 22, "hours_per_day": 8,
                   "deduct_absences": False, "deduct_unpaid_leave": False}
 CATEGORIES = ("Business meeting", "Client visit", "Company errand", "Fieldwork",
               "Missed scan", "Other authorized work")
+
+
+def change_default_shift(employee, shift, effective, reason, actor_id):
+    """Append a future default; dated assignments retain priority over defaults."""
+    if effective <= local_date():
+        abort(400, "A default-shift change must take effect after today to preserve historical DTR and leave counts.")
+    latest = db.session.scalar(select(DefaultShiftHistory).where(DefaultShiftHistory.employee_id == employee.id
+        ).order_by(DefaultShiftHistory.effective_from.desc()).limit(1))
+    if latest and effective <= latest.effective_from:
+        abort(409, "Choose an effective date after the last scheduled default-shift change.")
+    assert_unlocked(employee.id, effective, date(9999,12,31))
+    if db.session.scalar(select(Attendance.id).where(Attendance.employee_id == employee.id,
+            Attendance.shift_date >= effective).limit(1)):
+        abort(409, "The new default overlaps recorded attendance. Choose a later effective date.")
+    if db.session.scalar(select(LeaveRequest.id).where(LeaveRequest.employee_id == employee.id,
+            LeaveRequest.status.in_(["Pending", "Approved"]), LeaveRequest.ends_on >= effective).limit(1)):
+        abort(409, "Resolve future leave before changing the default shift that determines its working-day count.")
+    if not latest:
+        db.session.add(DefaultShiftHistory(employee_id=employee.id, shift_id=employee.shift_id,
+            effective_from=date(1000,1,1), reason="Preserved original default shift", created_by=actor_id))
+    db.session.add(DefaultShiftHistory(employee_id=employee.id, shift_id=shift.id,
+        effective_from=effective, reason=reason, created_by=actor_id))
+    before = employee.shift_id
+    employee.shift = shift
+    from .services import audit
+    audit("Default shift changed", employee.number,
+        before={"shift_id":before}, after={"shift_id":shift.id,"effective_from":str(effective)}, reason=reason)
 
 
 def assert_unlocked(employee_id, start, end):
@@ -64,11 +92,9 @@ def _leave_ledger(employee, year, leaves):
 
 def dtr(employee, start, end):
     """Include every calendar day, keeping overnight rows on their shift date."""
-    records = {row.shift_date: row for row in db.session.scalars(select(Attendance).where(
+    records = {row.shift_date: row for row in db.session.scalars(select(Attendance).options(joinedload(Attendance.shift)).where(
         Attendance.employee_id == employee.id, Attendance.shift_date.between(start, end))).all()}
-    assignments = db.session.scalars(select(ShiftAssignment).where(
-        ShiftAssignment.employee_id == employee.id, ShiftAssignment.cancelled_at.is_(None),
-        ShiftAssignment.starts_on <= end, ShiftAssignment.ends_on >= start).order_by(ShiftAssignment.starts_on.desc())).all()
+    shifts = shift_ranges([employee], start, end)
     leaves = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
         LeaveRequest.status == "Approved", LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start)).all()
     overtime = {row.attendance_id: row for row in db.session.scalars(select(OvertimeRequest).where(
@@ -79,7 +105,7 @@ def dtr(employee, start, end):
     for offset in range((end - start).days + 1):
         day = start + timedelta(days=offset)
         record = records.get(day)
-        shift = record.shift if record else next((a.shift for a in assignments if a.starts_on <= day <= a.ends_on), employee.shift)
+        shift = record.shift if record else shifts[employee.id, day]
         working = bool(shift and str(day.weekday()) in shift.weekdays.split(","))
         leave = next((row for row in leaves if row.starts_on <= day <= row.ends_on), None)
         row = {"date": day, "shift": shift.name if shift else "No shift", "hours": "",

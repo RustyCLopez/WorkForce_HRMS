@@ -1,6 +1,7 @@
 import io
 import re
 import unittest
+from calendar import monthrange
 from datetime import datetime, time, timedelta
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ from werkzeug.security import generate_password_hash
 from app import create_app, db
 from app.models import Attendance, AuditLog, Employee, LeaveRequest, Payroll, QRToken, ScanLog, Shift, User
 from tests.fixtures import TEST_PASSWORD, seed_test_records
+from tests.clock import frozen_time
 from app.services import local_date, to_utc
 
 
@@ -30,6 +32,7 @@ class IsolatedRequestClient(FlaskClient):
 
 class WorkForceTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(frozen_time())
         self.app = create_app({"TESTING": True, "SECRET_KEY": "testing-key-with-at-least-32-characters",
             "SQLALCHEMY_DATABASE_URI": "sqlite://", "QR_BASE_URL": "http://192.168.1.20:5000"})
         self.context = self.app.app_context()
@@ -41,7 +44,7 @@ class WorkForceTests(unittest.TestCase):
         self.shift = db.session.scalar(select(Shift).where(Shift.name == "Morning"))
         self.shift.weekdays = "0,1,2,3,4,5,6"
         self.employee = Employee(number="WF-TEST", name="Test Person", email="test.person@example.com",
-            department="Testing", position="QA Engineer", salary=30000, hired_on=local_date(), shift=self.shift)
+            department="Testing", position="QA Engineer", salary=30000, hired_on=local_date().replace(day=1), shift=self.shift)
         db.session.add(self.employee)
         db.session.commit()
         self.employee_id = self.employee.id
@@ -74,7 +77,7 @@ class WorkForceTests(unittest.TestCase):
     def payroll_data(self, **kwargs):
         start = local_date().replace(day=1)
         data = {"employee_id": self.employee_id, "salary": 30000, "frequency": "monthly",
-                "starts_on": str(start), "ends_on": str(start + timedelta(days=14)), "status": "Draft"}
+                "starts_on": str(start), "ends_on": str(start.replace(day=monthrange(start.year,start.month)[1])), "status": "Draft"}
         data.update(kwargs)
         return data
 

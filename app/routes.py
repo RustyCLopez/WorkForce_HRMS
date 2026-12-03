@@ -23,9 +23,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import db
 from .forms import EmployeeForm, LeaveForm, LoginForm
-from .models import Attendance, AuditLog, CorrectionRequest, Employee, LeaveRequest, Notification, OvertimeRequest, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
+from .models import Attendance, AuditLog, CorrectionRequest, DefaultShiftHistory, Employee, LeaveRequest, Notification, OvertimeRequest, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
 from .realtime import event_stream, live_response
-from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, prime_shift_cache, read_date, record_scan, refresh_attendance, shift_for, shift_window, super_required, to_utc
+from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, prime_shift_cache, read_date, record_scan, refresh_attendance, shift_for, shift_ranges, shift_window, super_required, to_utc
 
 web = Blueprint("web", __name__)
 PAGES = {
@@ -93,11 +93,15 @@ def owned_query(model):
 
 
 def employee_json(employee):
+    history = db.session.scalars(select(DefaultShiftHistory).options(joinedload(DefaultShiftHistory.shift)).where(
+        DefaultShiftHistory.employee_id==employee.id).order_by(DefaultShiftHistory.effective_from.desc()).limit(10)).all()
     return {"id": employee.id, "number": employee.number, "name": employee.name, "email": employee.email,
             "department": employee.department, "position": employee.position, "status": employee.status,
             "salary": float(employee.salary), "hired_on": employee.hired_on.isoformat(),
             "employment_type": employee.employment_type, "shift_id": employee.shift_id,
-            "public_id": employee.public_id, "photo": employee.photo}
+            "public_id": employee.public_id, "photo": employee.photo,
+            "default_shift_history": [{"effective_from": str(row.effective_from) if row.effective_from.year>1000 else "Original default",
+                "shift":row.shift.name if row.shift else "No shift", "reason":row.reason} for row in history]}
 
 
 @web.route("/login", methods=["GET", "POST"])
@@ -226,6 +230,7 @@ def page(page):
 
 
 def module_context(page):
+    from .payroll_periods import cutoff_bounds
     if page not in PAGES:
         abort(404)
     if not current_user.is_hr and page not in {"portal", "leave", "attendance", "schedules", "payroll", "profile", "dtr", "requests"}:
@@ -240,7 +245,8 @@ def module_context(page):
     context = dict(page=page, title=PAGES[page][0], subtitle=PAGES[page][1], employees=employees,
         shifts=db.session.scalars(select(Shift).order_by(Shift.start)).all(), q=q, department=department,
         departments=sorted({e.department for e in employees}), selected_date=selected_date,
-        status_filter=status, employee_form=EmployeeForm(), leave_form=LeaveForm())
+        status_filter=status, employee_form=EmployeeForm(), leave_form=LeaveForm(),
+        payroll_cutoff_end=cutoff_bounds(local_date(),"monthly")[1], default_shift_min_date=local_date()+timedelta(days=1))
     if not current_user.is_hr:
         employee_titles = {
             "portal": ("My Workspace", "Your attendance, schedule, and payslips in one place."),
@@ -379,12 +385,22 @@ def get_employee(employee_id):
 def save_employee(employee_id=None):
     data = payload()
     form = validate_form(EmployeeForm, data)
-    employee = db.get_or_404(Employee, employee_id) if employee_id else Employee()
+    employee = db.session.scalar(select(Employee).where(Employee.id==employee_id).with_for_update()
+        .execution_options(populate_existing=True)) if employee_id else Employee()
+    if employee is None:
+        abort(404)
     if employee_id and employee.user and employee.user.role != "employee" and current_user.role != "super_admin":
         abort(403, "Only a Super Admin may edit an employee linked to an administrator account.")
     if employee_id and employee.user_id == current_user.id and form.status.data != "Active":
         abort(400, "You cannot deactivate your own account.")
     before = employee_json(employee) if employee_id else None
+    chosen_shift = db.get_or_404(Shift, integer(data.get("shift_id"), "shift"))
+    if employee_id and chosen_shift.id != employee.shift_id:
+        from .workflow_services import change_default_shift
+        change_default_shift(employee, chosen_shift, read_date(data.get("shift_effective_from"), "shift effective date"),
+            text_value(data,"shift_change_reason",10,1000),current_user.id)
+    elif not employee_id:
+        employee.shift = chosen_shift
     email = form.email.data.lower()
     conflict = db.session.scalar(select(Employee).where(or_(Employee.email == email, Employee.number == form.number.data), Employee.id != employee_id))
     if conflict:
@@ -393,8 +409,6 @@ def save_employee(employee_id=None):
         setattr(employee, name, getattr(form, name).data)
     employee.email = email
     employee.salary = money(form.salary.data, "salary", minimum=1)
-    employee.shift_id = integer(data.get("shift_id"), "shift")
-    db.get_or_404(Shift, employee.shift_id)
     if employee.user:
         conflict_user = db.session.scalar(select(User).where(User.email == email, User.id != employee.user_id))
         if conflict_user:
@@ -417,6 +431,10 @@ def save_employee(employee_id=None):
             employee.user = User(name=employee.name, email=email, role="employee", active=employee.status == "Active", password_hash=generate_password_hash(form.password.data))
     db.session.add(employee)
     db.session.flush()
+    if not employee_id:
+        from datetime import date
+        db.session.add(DefaultShiftHistory(employee_id=employee.id,shift_id=chosen_shift.id,
+            effective_from=date(1000,1,1),reason="Initial default shift",created_by=current_user.id))
     audit("Employee updated" if employee_id else "Employee created", f"Employee {employee.number}", before=before, after=employee_json(employee))
     db.session.commit()
     return jsonify(message="Employee saved successfully.", id=employee.id)
@@ -709,7 +727,8 @@ def request_leave():
         LeaveRequest.status.in_(["Pending", "Approved"]), LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start))
     if existing:
         abort(409, "This leave overlaps an existing pending or approved request.")
-    days = sum(1 for i in range((end - start).days + 1) if (lambda d: shift_for(employee, d) and str(d.weekday()) in shift_for(employee, d).weekdays.split(","))(start + timedelta(days=i)))
+    shifts = shift_ranges([employee], start, end)
+    days = sum(1 for (_, day), shift in shifts.items() if shift and str(day.weekday()) in shift.weekdays.split(","))
     if not days:
         abort(400, "This date range has no scheduled working days.")
     used = db.session.scalars(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
@@ -765,12 +784,15 @@ def payroll_preview():
 def save_payroll():
     data = payload()
     employee = db.get_or_404(Employee, integer(data.get("employee_id"), "employee"))
-    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    employee = db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update()
+        .execution_options(populate_existing=True))
     figures = compute_payroll(employee, data)
     start, end = read_date(figures["starts_on"]), read_date(figures["ends_on"])
-    payroll = db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id, Payroll.starts_on <= end, Payroll.ends_on >= start).with_for_update())
-    if payroll and (payroll.status == "Finalized" or payroll.starts_on != start or payroll.ends_on != end):
+    overlaps = db.session.scalars(select(Payroll).where(Payroll.employee_id == employee.id,
+        Payroll.starts_on <= end, Payroll.ends_on >= start).with_for_update()).all()
+    if any(row.status == "Finalized" or row.starts_on != start or row.ends_on != end for row in overlaps):
         abort(409, "This overlaps an existing payroll period or finalized payroll. Review the payroll history.")
+    payroll = overlaps[0] if overlaps else None
     status = data.get("status", "Draft")
     if status not in {"Draft", "Finalized"}:
         abort(400, "Select Draft or Finalized.")

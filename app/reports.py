@@ -59,6 +59,9 @@ def payslip_pdf(payroll):
         blocks.append(Paragraph(escape(f"Included in attendance adjustments: absence PHP {figures.get('absence_deduction', 0):,.2f}; unpaid leave PHP {figures.get('unpaid_leave_deduction', 0):,.2f}."), styles["Normal"]))
         if "lateness_deduction" in figures:
             blocks.append(Paragraph(escape(f"Authorized attendance adjustments: lateness PHP {figures.get('lateness_deduction', 0):,.2f}; undertime PHP {figures.get('undertime_deduction', 0):,.2f}. Late detection alone does not authorize a deduction."), styles["Normal"]))
+    basis = figures.get("pay_basis")
+    if basis:
+        blocks.append(Paragraph(escape(f"Salary basis: {basis['paid_calendar_days']} paid calendar day(s), {basis['paid_start']} to {basis['paid_end']}. {basis['method']}."), styles["Normal"]))
     return pdf_document("WorkForce Payslip", blocks)
 
 

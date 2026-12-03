@@ -6,9 +6,10 @@ from datetime import datetime, time, timedelta
 from flask import Blueprint, abort, jsonify, request, send_file, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import joinedload
 
 from . import db
-from .models import (Attendance, AuditLog, CorrectionRequest, Employee, LeaveRequest,
+from .models import (Attendance, AuditLog, CorrectionRequest, DefaultShiftHistory, Employee, LeaveRequest,
                      OvertimeRequest, PayrollRateVersion, ScanLog, Shift, ShiftAssignment, User, utcnow)
 from .routes import employee_query, integer, owned_query, payload, text_value
 from .services import (accessible_employee, audit, hr_required, local_date, local_time,
@@ -72,7 +73,10 @@ def workflow_context(page, employees):
     elif page == "schedules":
         query = owned_query(ShiftAssignment).order_by(ShiftAssignment.starts_on.desc(), ShiftAssignment.id.desc())
         pagination = paginate(query)
-        context.update(assignments=pagination["items"], pagination=pagination)
+        history = db.session.scalars(owned_query(DefaultShiftHistory).options(
+            joinedload(DefaultShiftHistory.employee),joinedload(DefaultShiftHistory.shift)
+            ).order_by(DefaultShiftHistory.effective_from.desc(),DefaultShiftHistory.id.desc()).limit(50)).all()
+        context.update(assignments=pagination["items"], pagination=pagination, default_shift_history=history)
     elif page == "settings":
         configuration = rate_configuration(local_date())
         versions = db.session.scalars(select(PayrollRateVersion).order_by(PayrollRateVersion.effective_from.desc())).all()

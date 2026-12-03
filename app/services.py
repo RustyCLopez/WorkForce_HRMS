@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
 from . import db
-from .models import Attendance, AuditLog, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, ShiftAssignment, User, utcnow
+from .models import Attendance, AuditLog, DefaultShiftHistory, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, ShiftAssignment, User, utcnow
 
 PH = timezone(timedelta(hours=8))
 DEFAULT_RATES = {
@@ -99,26 +99,37 @@ def money(value, label="amount", minimum=0, maximum=10000000):
     return number.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def prime_shift_cache(employees, start, end):
-    """Resolve a roster or week in one query; cache only within read requests."""
-    if not has_request_context() or request.method not in {"GET", "HEAD"}:
-        return
-    cache = g.setdefault("workforce_shifts", {})
+def shift_ranges(employees, start, end):
+    """Batch dated overrides and default history for any request or DTR range."""
     employees = list(employees)
     if not employees:
-        return
+        return {}
+    employee_ids = [employee.id for employee in employees]
     assignments = db.session.scalars(select(ShiftAssignment).options(joinedload(ShiftAssignment.shift)).where(
-        ShiftAssignment.employee_id.in_([employee.id for employee in employees]),
+        ShiftAssignment.employee_id.in_(employee_ids),
         ShiftAssignment.cancelled_at.is_(None), ShiftAssignment.starts_on <= end,
         ShiftAssignment.ends_on >= start).order_by(ShiftAssignment.starts_on.desc())).all()
-    by_employee = {}
+    histories = db.session.scalars(select(DefaultShiftHistory).options(joinedload(DefaultShiftHistory.shift)).where(
+        DefaultShiftHistory.employee_id.in_(employee_ids), DefaultShiftHistory.effective_from <= end
+        ).order_by(DefaultShiftHistory.effective_from.desc())).all()
+    by_employee, defaults, result = {}, {}, {}
     for assignment in assignments:
         by_employee.setdefault(assignment.employee_id, []).append(assignment)
+    for history in histories:
+        defaults.setdefault(history.employee_id, []).append(history)
     for employee in employees:
         for offset in range((end - start).days + 1):
             day = start + timedelta(days=offset)
-            cache[employee.id, day] = next((row.shift for row in by_employee.get(employee.id, [])
-                if row.starts_on <= day <= row.ends_on), employee.shift)
+            assigned = next((row for row in by_employee.get(employee.id, []) if row.starts_on <= day <= row.ends_on), None)
+            default = next((row for row in defaults.get(employee.id, []) if row.effective_from <= day), None)
+            result[employee.id, day] = assigned.shift if assigned else default.shift if default else employee.shift
+    return result
+
+
+def prime_shift_cache(employees, start, end):
+    """Cache only within read requests, never across attendance/schedule writes."""
+    if has_request_context() and request.method in {"GET", "HEAD"}:
+        g.setdefault("workforce_shifts", {}).update(shift_ranges(employees, start, end))
 
 
 def shift_for(employee, day):
@@ -126,10 +137,15 @@ def shift_for(employee, day):
         cache = g.get("workforce_shifts", {})
         if (employee.id, day) in cache:
             return cache[employee.id, day]
-    assignment = db.session.scalar(select(ShiftAssignment).where(
+    assignment = db.session.scalar(select(ShiftAssignment).options(joinedload(ShiftAssignment.shift)).where(
         ShiftAssignment.employee_id == employee.id, ShiftAssignment.cancelled_at.is_(None), ShiftAssignment.starts_on <= day,
         ShiftAssignment.ends_on >= day).order_by(ShiftAssignment.starts_on.desc()))
-    return assignment.shift if assignment else employee.shift
+    if assignment:
+        return assignment.shift
+    history = db.session.scalar(select(DefaultShiftHistory).options(joinedload(DefaultShiftHistory.shift)).where(
+        DefaultShiftHistory.employee_id == employee.id, DefaultShiftHistory.effective_from <= day
+        ).order_by(DefaultShiftHistory.effective_from.desc()).limit(1))
+    return history.shift if history else employee.shift
 
 
 def shift_window(shift, day):
@@ -345,10 +361,10 @@ def payroll_rates(day=None):
 
 def compute_payroll(employee, data):
     from .workflow_services import payroll_review, rate_configuration
+    from .payroll_periods import allocation, payroll_period
     frequency = data.get("frequency", "monthly")
     if frequency not in {"monthly", "semi-monthly"}:
         abort(400, "Select monthly or semi-monthly payroll.")
-    factor = Decimal(2 if frequency == "semi-monthly" else 1)
     basic_monthly = money(data.get("salary", employee.salary), "monthly salary", minimum=1)
     earnings = money(data.get("earnings", 0), "other taxable earnings")
     non_taxable = money(data.get("non_taxable", 0), "eligible non-taxable earnings", maximum=90000)
@@ -357,18 +373,18 @@ def compute_payroll(employee, data):
     attendance_deduction = Decimal(0)
     start = read_date(data.get("starts_on"), "period start")
     end = read_date(data.get("ends_on"), "period end")
-    if end < start or (end - start).days > 31 or start.year != end.year:
-        abort(400, "Use a payroll period of at most 32 days within one calendar year.")
-    if (frequency == "semi-monthly" and (end - start).days > 15) or (frequency == "monthly" and (start.month != end.month)):
-        abort(400, "The selected dates must match the payroll frequency.")
+    from .models import PayrollRateVersion
+    versions = db.session.scalars(select(PayrollRateVersion.effective_from).order_by(PayrollRateVersion.effective_from)).all()
+    paid_start, pay_basis = payroll_period(employee, start, end, frequency, versions)
+    base = allocation(basic_monthly, paid_start, end)
     records = db.session.scalars(select(Attendance).where(Attendance.employee_id == employee.id,
         Attendance.shift_date.between(start, end), Attendance.time_out.is_not(None))).all()
     review = payroll_review(employee, start, end)
-    configuration = rate_configuration(start)
-    from .models import PayrollRateVersion
-    if db.session.scalar(select(PayrollRateVersion.id).where(PayrollRateVersion.effective_from > start,
-            PayrollRateVersion.effective_from <= end)):
-        abort(400, "A payroll configuration changes during this cutoff. Split the payroll period at its effective date.")
+    if pay_basis["finalization_issue"]:
+        review["issues"].append(pay_basis["finalization_issue"])
+    if end > local_date():
+        review["issues"].append("A future payroll cutoff cannot be finalized.")
+    configuration = rate_configuration(paid_start)
     policy = configuration["policy"]
     available_ot = Decimal(review["totals"]["approved_ot"]) / 60
     if data.get("use_all_approved_ot") is True:
@@ -393,17 +409,21 @@ def compute_payroll(employee, data):
     absence_deduction = (day_rate * absent_days).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     unpaid_deduction = (day_rate * unpaid_days).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     attendance_deduction += absence_deduction + unpaid_deduction
-    base = (basic_monthly / factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     overtime = (overtime_hours * hourly * Decimal(str(policy["ordinary_ot_multiplier"]))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     gross = base + earnings + non_taxable + overtime
-    contribution_base = max(Decimal(0), (gross - non_taxable - attendance_deduction) * factor)
+    # Normalize earnings to a monthly basis, then allocate each contribution once
+    # across the same paid days. A short cutoff cannot receive full contributions.
+    share = base / basic_monthly
+    if share <= 0:
+        abort(400, "The paid period must contain a positive prorated salary.")
+    contribution_base = max(Decimal(0), (gross - non_taxable - attendance_deduction) / share)
     rates = configuration["rates"]
     dec = lambda key: Decimal(str(rates[key]))
     msc = min(dec("sss_max"), max(dec("sss_min"), ((contribution_base + 250) // 500) * 500))
-    sss = money(msc * dec("sss_rate") / factor)
-    philhealth = money(min(dec("philhealth_max"), max(dec("philhealth_min"), basic_monthly)) * dec("philhealth_rate") / factor)
+    sss = allocation(money(msc * dec("sss_rate")), paid_start, end)
+    philhealth = allocation(money(min(dec("philhealth_max"), max(dec("philhealth_min"), basic_monthly)) * dec("philhealth_rate")), paid_start, end)
     pg_rate = dec("pagibig_low_rate") if contribution_base <= 1500 else dec("pagibig_rate")
-    pagibig = money(min(dec("pagibig_max"), contribution_base) * pg_rate / factor)
+    pagibig = allocation(money(min(dec("pagibig_max"), contribution_base) * pg_rate), paid_start, end)
     taxable = max(Decimal(0), gross - non_taxable - sss - philhealth - pagibig - attendance_deduction)
     brackets = rates["semi_monthly_tax" if frequency == "semi-monthly" else "monthly_tax"]
     tax = Decimal(0)
@@ -426,6 +446,7 @@ def compute_payroll(employee, data):
             "starts_on": start.isoformat(), "ends_on": end.isoformat(),
             "rounding": "BIR published periodic bracket thresholds; half-up to centavos",
             "configuration": configuration, "use_attendance": bool(data.get("use_attendance")),
+            "pay_basis": pay_basis,
             "use_all_approved_ot": data.get("use_all_approved_ot") is True,
             "employee_snapshot": {"name": employee.name, "number": employee.number,
                 "position": employee.position, "department": employee.department},

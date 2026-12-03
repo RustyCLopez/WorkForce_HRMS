@@ -149,9 +149,24 @@ on("click", "[data-api-action]", async (event, button) => {
 });
 
 const employeeForm = $("#employee-form");
+function toggleDefaultShiftChange() {
+  if (!employeeForm) return;
+  const fields = $("#default-shift-change");
+  if (!fields || !employeeForm.elements.shift_id) return;
+  const changed = employeeForm.dataset.originalShift !== undefined && employeeForm.elements.shift_id.value !== employeeForm.dataset.originalShift;
+  fields.hidden = !changed;
+  for (const input of fields.querySelectorAll("input, textarea")) {
+    input.disabled = !changed;
+    input.required = changed;
+  }
+}
+on("change", "#employee-shift", toggleDefaultShiftChange);
 function resetEmployeeForm() {
   if (!employeeForm) return;
   employeeForm.reset();
+  delete employeeForm.dataset.originalShift;
+  toggleDefaultShiftChange();
+  $("#employee-shift-summary")?.replaceChildren();
   employeeForm.action = "/api/employees";
   $("#employee-dialog-title").textContent = "Add employee";
   employeeForm.elements.hired_on.value = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date());
@@ -162,10 +177,17 @@ on("click", "[data-edit-employee]", async (event, button) => {
   try {
     const employee = await api(`/api/employees/${button.dataset.editEmployee}`, {}, { method: "GET" });
     employeeForm.reset();
+    employeeForm.dataset.originalShift = String(employee.shift_id ?? "");
     for (const [key, value] of Object.entries(employee)) {
       if (employeeForm.elements[key]) employeeForm.elements[key].value = value ?? "";
     }
     employeeForm.action = `/api/employees/${employee.id}`;
+    toggleDefaultShiftChange();
+    const summary = $("#employee-shift-summary");
+    if (summary) {
+      summary.replaceChildren();
+      for (const entry of employee.default_shift_history || []) summary.append(make("p", "form-hint", `${entry.effective_from}: ${entry.shift}. ${entry.reason}`));
+    }
     $("#employee-dialog-title").textContent = "Edit employee";
     openDialog("employee-dialog");
   } catch (error) { toast(error.message, true); }
@@ -306,6 +328,19 @@ $("#scan-form")?.addEventListener("submit", async event => {
 let previewTimer;
 let previewRequest = 0;
 const payrollForm = $("#payroll-form");
+function useStandardCutoff() {
+  if (!payrollForm) return;
+  const value = $("#pay-start").value || new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Manila"}).format(new Date());
+  const [year, month, day] = value.split("-").map(Number);
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const semi = $("#pay-frequency").value === "semi-monthly";
+  const prefix = `${year}-${String(month).padStart(2,"0")}-`;
+  $("#pay-start").value = prefix + (semi && day > 15 ? "16" : "01");
+  $("#pay-end").value = prefix + String(semi && day <= 15 ? 15 : last).padStart(2,"0");
+  schedulePayrollPreview();
+}
+on("change", "#pay-frequency", useStandardCutoff);
+on("click", "#pay-standard-cutoff", useStandardCutoff);
 const peso = amount => new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(amount);
 function schedulePayrollPreview() {
   clearTimeout(previewTimer);
@@ -331,6 +366,8 @@ async function previewPayroll() {
     if (review && figures.attendance_summary) {
       review.replaceChildren(make("h3", "", "Attendance review"));
       const totals = figures.attendance_summary;
+      const basis = figures.pay_basis;
+      if (basis) review.append(make("p", "attendance-punctuality", `Salary basis: ${basis.paid_calendar_days} paid calendar day(s), ${basis.paid_start} to ${basis.paid_end}. ${basis.method}. Basic pay: ${peso(figures.base_pay)}.`));
       review.append(make("p", "", `${totals.absent} absent day(s) · ${totals.unpaid} unpaid leave day(s) · ${figures.approved_overtime_available.toFixed(2)} approved OT hours`));
       const lateSeconds = totals.late_seconds || Math.round((totals.late || 0) * 60);
       review.append(make("p", "attendance-punctuality", `Recorded lateness: ${Math.floor(lateSeconds / 60)} min ${lateSeconds % 60} sec. Lateness deduction: ${peso(figures.lateness_deduction || 0)}. Undertime deduction: ${peso(figures.undertime_deduction || 0)}.`));

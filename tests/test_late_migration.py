@@ -55,6 +55,8 @@ class LateMigrationTests(unittest.TestCase):
                 self.assertEqual(connection.scalar(sa.select(payroll.c.figures)),frozen)
                 self.assertEqual(connection.scalar(sa.text("SELECT password_hash FROM user WHERE id=1")),"preserve-hash")
                 self.assertEqual(connection.scalar(sa.text("SELECT public_id FROM employee WHERE id=1")),"preserve-public-id")
+                baseline=connection.execute(sa.text("SELECT employee_id, shift_id FROM default_shift_history")).one()
+                self.assertEqual(tuple(baseline),(1,1))
             # Downgrade is tested only on this isolated database, then upgrade again.
             down=runner.invoke(args=["db","downgrade","c83e725d9612"])
             self.assertEqual(down.exit_code,0,down.output)

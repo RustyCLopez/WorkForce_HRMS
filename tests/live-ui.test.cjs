@@ -105,6 +105,59 @@ test("new controls added by a live update retain editing and save behavior", asy
   assert.equal(window.document.getElementById("toast").textContent, "Saved successfully.");
 });
 
+test("editing a default shift requires a future effective date and retains its history", async t => {
+  const { window, state, requests } = setup(t);
+  const form = window.document.getElementById("employee-form");
+  form.setAttribute("data-api-form", "");
+  form.innerHTML = '<input name="name"><select id="employee-shift" name="shift_id"><option value="1">Morning</option><option value="2">Night</option></select><div id="default-shift-change" hidden><input name="shift_effective_from" type="date" disabled><input name="shift_change_reason" disabled></div><div id="employee-shift-summary"></div><button>Save</button>';
+  state.options.shifts = [{id:1,label:"Morning"},{id:2,label:"Night"}];
+  const fetch = window.fetch;
+  window.fetch = async (url, options={}) => String(url)==="/api/employees/99" && options.method==="GET"
+    ? {ok:true,status:200,json:async()=>({id:99,name:"Employee with history",shift_id:1,default_shift_history:[{effective_from:"Original default",shift:"Morning",reason:"Preserved original schedule"}]})}
+    : fetch(url,options);
+  state.html = '<button data-edit-employee="99">Edit employee</button>';
+  await window.WorkForceLive.refresh();
+  window.document.querySelector("[data-edit-employee]").click();
+  await delay(10);
+  const fields = window.document.getElementById("default-shift-change");
+  assert.equal(fields.hidden,true);
+  assert.match(window.document.getElementById("employee-shift-summary").textContent,/Original default: Morning/);
+  form.elements.shift_id.value="2";
+  form.elements.shift_id.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.equal(fields.hidden,false);
+  assert.equal(form.elements.shift_effective_from.required,true);
+  assert.equal(form.elements.shift_change_reason.disabled,false);
+  form.elements.shift_effective_from.value="2027-01-04";
+  form.elements.shift_change_reason.value="A future rotation approved by the team.";
+  form.dispatchEvent(new window.Event("submit",{bubbles:true,cancelable:true}));
+  await delay(20);
+  const save = requests.find(request=>request.url==="http://localhost/api/employees/99" || request.url==="/api/employees/99");
+  assert.ok(save);
+  const data=JSON.parse(save.options.body);
+  assert.equal(data.shift_effective_from,"2027-01-04");
+  assert.equal(data.shift_id,"2");
+});
+
+test("standard payroll cutoffs follow frequency and leap-year month ends", async t => {
+  const { window } = setup(t);
+  const form=window.document.getElementById("payroll-form");
+  form.insertAdjacentHTML("afterbegin",'<select id="pay-frequency" name="frequency"><option>monthly</option><option>semi-monthly</option></select><input id="pay-start" name="starts_on" type="date" value="2028-02-29"><input id="pay-end" name="ends_on" type="date"><button id="pay-standard-cutoff" type="button">Use standard cutoff</button>');
+  const frequency=window.document.getElementById("pay-frequency");
+  frequency.value="semi-monthly";
+  frequency.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.equal(form.elements.starts_on.value,"2028-02-16");
+  assert.equal(form.elements.ends_on.value,"2028-02-29");
+  frequency.value="monthly";
+  frequency.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.equal(form.elements.starts_on.value,"2028-02-01");
+  assert.equal(form.elements.ends_on.value,"2028-02-29");
+  frequency.value="semi-monthly";
+  form.elements.starts_on.value="2026-12-03";
+  window.document.getElementById("pay-standard-cutoff").click();
+  assert.equal(form.elements.starts_on.value,"2026-12-01");
+  assert.equal(form.elements.ends_on.value,"2026-12-15");
+});
+
 test("server-pushed invalidations update content and reconnect after a hidden tab returns", async t => {
   const { window, state, FakeEventSource } = setup(t);
   await window.WorkForceLive.refresh();

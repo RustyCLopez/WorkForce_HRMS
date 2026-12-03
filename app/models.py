@@ -76,6 +76,19 @@ class ShiftAssignment(db.Model):
     shift = db.relationship("Shift")
 
 
+class DefaultShiftHistory(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey("employee.id"), nullable=False, index=True)
+    shift_id = db.Column(db.Integer, db.ForeignKey("shift.id"))
+    effective_from = db.Column(db.Date, nullable=False)
+    reason = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    employee = db.relationship("Employee")
+    shift = db.relationship("Shift")
+    __table_args__ = (db.UniqueConstraint("employee_id", "effective_from", name="uq_default_shift_effective"),)
+
+
 class Attendance(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     employee_id = db.Column(db.Integer, db.ForeignKey("employee.id"), nullable=False, index=True)

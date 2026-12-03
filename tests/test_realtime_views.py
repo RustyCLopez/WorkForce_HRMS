@@ -44,24 +44,31 @@ class RealtimeViewTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/live-view?page=profile", headers={"If-None-Match": first.headers["ETag"]}).status_code, 401)
 
     def test_profile_roster_schedule_and_ledger_queries_remain_bounded(self):
-        for index in range(100):
-            db.session.add(Employee(number=f"LIVE-{index}", name=f"Live Person {index}",
-                email=f"live{index}@example.com", department="Live", position="Test", salary=30000,
-                hired_on=local_date()-timedelta(days=90), shift=self.shift))
-        db.session.commit()
-        for page in ["profile", "dashboard", "attendance", "schedules", "leave"]:
-            statements = []
-            def count(connection, cursor, statement, parameters, context, executemany):
-                if statement.lstrip().upper().startswith("SELECT"):
-                    statements.append(statement)
-            event.listen(db.engine, "before_cursor_execute", count)
-            try:
-                response = self.client.get("/api/live-view?page=" + page)
-            finally:
-                event.remove(db.engine, "before_cursor_execute", count)
-            self.assertEqual(response.status_code, 200, page)
-            self.assertLess(len(statements), 25, (page, len(statements)))
-            self.assertLessEqual(sum("FROM shift_assignment" in sql for sql in statements), 3, page)
+        self.query_counts = {}
+        for size in [100, 500]:
+            for index in range(0 if size==100 else 100, size):
+                db.session.add(Employee(number=f"LIVE-{index}", name=f"Live Person {index}",
+                    email=f"live{index}@example.com", department="Live", position="Test", salary=30000,
+                    hired_on=local_date()-timedelta(days=90), shift=self.shift))
+            db.session.commit()
+            counts = {}
+            for page in ["profile", "dashboard", "attendance", "schedules", "leave"]:
+                statements = []
+                def count(connection, cursor, statement, parameters, context, executemany):
+                    if statement.lstrip().upper().startswith("SELECT"):
+                        statements.append(statement)
+                event.listen(db.engine, "before_cursor_execute", count)
+                try:
+                    response = self.client.get("/api/live-view?page=" + page)
+                finally:
+                    event.remove(db.engine, "before_cursor_execute", count)
+                self.assertEqual(response.status_code, 200, page)
+                self.assertLess(len(statements), 25, (size, page, len(statements)))
+                self.assertLessEqual(sum("FROM shift_assignment" in sql for sql in statements), 3, page)
+                counts[page] = len(statements)
+            self.query_counts[size+25] = counts
+        for page in self.query_counts[125]:
+            self.assertLessEqual(self.query_counts[525][page], self.query_counts[125][page]+1, page)
 
     def test_direct_database_changes_refresh_without_an_orm_broadcast(self):
         first = self.client.get("/api/live-view?page=employees")

@@ -1,0 +1,5 @@
+<section class="card" id="default-shift-history"><div class="directory-heading"><div><h2>Default shift history</h2><p>Latest 50 entries. Future changes preserve past DTR and leave counts. Dated assignments take priority.</p></div></div>
+<div class="table-scroll"><table><thead><tr><th>Employee / ID</th><th>Default shift</th><th>Effective from</th><th>Reason</th></tr></thead><tbody>
+{% for row in default_shift_history %}<tr id="default-shift-{{ row.id }}"><td>{{ row.employee.name }}<small class="block">{{ row.employee.number }}</small></td><td>{{ row.shift.name if row.shift else 'No shift' }}</td><td>{{ row.effective_from if row.effective_from.year>1000 else 'Original default' }}{% if row.effective_from>today %}<small class="block">Scheduled</small>{% endif %}</td><td class="reason-cell">{{ row.reason }}</td></tr>
+{% else %}<tr><td colspan="4">{{ empty('Default shift changes will appear here.') }}</td></tr>{% endfor %}
+</tbody></table></div></section>
