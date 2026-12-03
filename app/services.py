@@ -396,12 +396,32 @@ def compute_payroll(employee, data):
     if not isinstance(use_attendance, bool):
         abort(400, "Choose whether to apply the authorized attendance deductions.")
     lateness_deduction = undertime_deduction = Decimal(0)
-    if use_attendance and policy["deduct_lateness"]:
-        seconds = sum(record.late_seconds for record in records)
-        lateness_deduction = (Decimal(seconds) / 3600 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    if use_attendance and policy["deduct_undertime"]:
-        minutes = sum(record.undertime_minutes for record in records)
-        undertime_deduction = (Decimal(minutes) / 60 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    deduction_details = []
+    requested = use_attendance and (policy["deduct_lateness"] or policy["deduct_undertime"])
+    basis_valid = isinstance(policy["attendance_deduction_basis"], str) and len(policy["attendance_deduction_basis"].strip()) >= 10
+    mode_valid = isinstance(policy["late_deduction_mode"], str) and policy["late_deduction_mode"] in {"scheduled_start", "after_grace"}
+    if requested and (not basis_valid or not mode_valid):
+        review["issues"].append("Record a reviewed attendance deduction policy and valid grace treatment in an effective payroll configuration before applying lateness/undertime deductions.")
+    for record in records:
+        seconds = record.late_seconds or 0
+        if policy["late_deduction_mode"] == "after_grace":
+            seconds = max(0, seconds - record.shift.grace_minutes * 60)
+        late = seconds if requested and basis_valid and mode_valid and policy["deduct_lateness"] else 0
+        undertime = record.undertime_minutes * 60 if requested and basis_valid and mode_valid and policy["deduct_undertime"] else 0
+        shift_start, shift_end = shift_window(record.shift, record.shift_date)
+        paid_seconds = max(0, int((shift_end-shift_start).total_seconds()) - record.shift.break_minutes*60)
+        needs_review = late + undertime > paid_seconds
+        if needs_review:
+            review["issues"].append(f"Attendance deductions for {record.shift_date} exceed scheduled paid time. HR must correct or review this attendance before finalization; no lateness/undertime amount is applied to this entry.")
+            late = undertime = 0
+        deduction_details.append({"attendance_id":record.id, "shift_date":str(record.shift_date),
+            "recorded_late_seconds":record.late_seconds or 0, "deductible_late_seconds":late,
+            "deductible_undertime_seconds":undertime, "grace_minutes":record.shift.grace_minutes,
+            "scheduled_paid_seconds":paid_seconds, "needs_review":needs_review})
+    deductible_late_seconds = sum(row["deductible_late_seconds"] for row in deduction_details)
+    deductible_undertime_seconds = sum(row["deductible_undertime_seconds"] for row in deduction_details)
+    lateness_deduction = (Decimal(deductible_late_seconds) / 3600 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    undertime_deduction = (Decimal(deductible_undertime_seconds) / 3600 * hourly).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     attendance_deduction = lateness_deduction + undertime_deduction
     absent_days = review["totals"]["absent"] if policy["deduct_absences"] else 0
     unpaid_days = review["totals"]["unpaid"] if policy["deduct_unpaid_leave"] else 0
@@ -447,6 +467,9 @@ def compute_payroll(employee, data):
             "rounding": "BIR published periodic bracket thresholds; half-up to centavos",
             "configuration": configuration, "use_attendance": bool(data.get("use_attendance")),
             "pay_basis": pay_basis,
+            "deductible_late_seconds": deductible_late_seconds,
+            "deductible_undertime_seconds": deductible_undertime_seconds,
+            "attendance_deduction_details": deduction_details,
             "use_all_approved_ot": data.get("use_all_approved_ot") is True,
             "employee_snapshot": {"name": employee.name, "number": employee.number,
                 "position": employee.position, "department": employee.department},

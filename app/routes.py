@@ -927,6 +927,14 @@ def save_rates():
     for key in ["deduct_lateness", "deduct_undertime", "deduct_absences", "deduct_unpaid_leave"]:
         if not isinstance(policy[key], bool):
             abort(400, "Deduction policies must be true or false.")
+    if not isinstance(policy["late_deduction_mode"], str) or policy["late_deduction_mode"] not in {"scheduled_start", "after_grace"}:
+        abort(400, "Choose a valid lateness deduction basis.")
+    basis = policy["attendance_deduction_basis"]
+    if not isinstance(basis, str) or len(basis.strip()) > 1000:
+        abort(400, "Enter an attendance deduction policy basis of up to 1,000 characters.")
+    if (policy["deduct_lateness"] or policy["deduct_undertime"]) and len(basis.strip()) < 10:
+        abort(400, "Record the applicable company policy, agreement or legal basis reviewed by HR before authorizing lateness or undertime deductions.")
+    policy["attendance_deduction_basis"] = basis.strip()
     if effective <= date(1900, 1, 1):
         abort(400, "Choose an effective date after 1900-01-01.")
     if db.session.scalar(select(PayrollRateVersion.id).where(PayrollRateVersion.effective_from == effective)):

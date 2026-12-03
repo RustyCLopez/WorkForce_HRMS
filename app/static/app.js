@@ -372,6 +372,9 @@ async function previewPayroll() {
       const lateSeconds = totals.late_seconds || Math.round((totals.late || 0) * 60);
       review.append(make("p", "attendance-punctuality", `Recorded lateness: ${Math.floor(lateSeconds / 60)} min ${lateSeconds % 60} sec. Lateness deduction: ${peso(figures.lateness_deduction || 0)}. Undertime deduction: ${peso(figures.undertime_deduction || 0)}.`));
       const policy = figures.configuration.policy;
+      const deductible = figures.deductible_late_seconds || 0;
+      review.append(make("p", "", `Deductible lateness: ${Math.floor(deductible / 60)} min ${deductible % 60} sec. Grace treatment: ${policy.late_deduction_mode === "after_grace" ? "Grace period excluded" : "Delay from scheduled start after grace is exceeded"}.`));
+      review.append(make("p", "form-hint", `Reviewed attendance policy basis: ${policy.attendance_deduction_basis || "No basis recorded; lateness/undertime deductions require a reviewed effective configuration."}`));
       review.append(make("p", "form-hint", `Lateness deduction authorized: ${policy.deduct_lateness ? "Yes" : "No"}. Undertime deduction authorized: ${policy.deduct_undertime ? "Yes" : "No"}. Recording lateness does not enable deductions automatically.`));
       review.append(make("p", "form-hint", `Policy: ${policy.workdays_per_month} days / ${policy.hours_per_day} hours. Absence deduction: ${policy.deduct_absences ? "Yes" : "No"}. Unpaid leave deduction: ${policy.deduct_unpaid_leave ? "Yes" : "No"}. Effective rates: ${figures.configuration.effective_from || "preserved configuration"}.`));
       const useOT = make("button", "text-button", "Use all approved OT hours");
@@ -447,9 +450,9 @@ on("submit", "#rates-form", async (event, form) => {
   if (!formBusy(form, true)) return;
   try {
     const rates = JSON.parse($("#rates-json").value);
-    if (!await confirmAction("Apply this contribution table to future payroll calculations? Saved payslip snapshots will be retained.", "Update payroll rates")) return;
+    if (!await confirmAction("Save these effective payroll rates and company rules? Saved payslip snapshots will be retained.", "Update payroll configuration")) return;
     const values = formData(form);
-    const policy = Object.fromEntries(["workdays_per_month", "hours_per_day", "ordinary_ot_multiplier", "deduct_lateness", "deduct_undertime", "deduct_absences", "deduct_unpaid_leave"].map(key => [key, values[key]]));
+    const policy = Object.fromEntries(["workdays_per_month", "hours_per_day", "ordinary_ot_multiplier", "deduct_lateness", "deduct_undertime", "deduct_absences", "deduct_unpaid_leave", "late_deduction_mode", "attendance_deduction_basis"].map(key => [key, values[key]]));
     const result = await api("/api/settings/rates", { rates, policy, effective_from: values.effective_from, reason: $("#rates-reason").value }); form.removeAttribute("data-live-dirty"); toast(result.message); await refreshSnapshot();
   } catch (error) {
     const message = error instanceof SyntaxError ? "Check the JSON syntax before saving." : error.message;

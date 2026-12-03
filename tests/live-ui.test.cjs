@@ -600,13 +600,19 @@ test("payroll preview explains unresolved attendance and requires review to fina
   const original = window.fetch;
   let issues = ["1 attendance record(s) missing Time Out"];
   window.fetch = async (url, options) => String(url) === "/api/payroll/preview" ? { ok: true, json: async () => ({
-    net: 30000, attendance_summary: { absent: 1, unpaid: 0 }, approved_overtime_available: .75,
-    configuration: { effective_from: "2026-11-01", policy: { workdays_per_month: 22, hours_per_day: 8, deduct_absences: false, deduct_unpaid_leave: false } },
+    net: 30000, attendance_summary: { absent: 1, unpaid: 0, late_seconds: 4830 }, approved_overtime_available: .75,
+    deductible_late_seconds: 3930, lateness_deduction: 186.08,
+    configuration: { effective_from: "2026-11-01", policy: { workdays_per_month: 22, hours_per_day: 8, deduct_absences: false, deduct_unpaid_leave: false,
+      late_deduction_mode: "after_grace", attendance_deduction_basis: "Reviewed company grace allowance." } },
     review_issues: issues,
   }) } : original(url, options);
   form.dispatchEvent(new window.Event("input", { bubbles: true }));
   await delay(350);
   assert.match(document.getElementById("pay-review").textContent, /missing Time Out/);
+  assert.match(document.getElementById("pay-review").textContent, /Recorded lateness: 80 min 30 sec/);
+  assert.match(document.getElementById("pay-review").textContent, /Deductible lateness: 65 min 30 sec/);
+  assert.match(document.getElementById("pay-review").textContent, /Grace period excluded/);
+  assert.match(document.getElementById("pay-review").textContent, /Reviewed company grace allowance/);
   assert.equal(document.getElementById("save-payroll").disabled, true);
   issues = [];
   form.dispatchEvent(new window.Event("input", { bubbles: true }));

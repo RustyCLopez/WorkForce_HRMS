@@ -212,13 +212,73 @@ class LateAttendanceTests(unittest.TestCase):
             self.assertEqual(disabled["attendance_summary"]["late_seconds"],4830)
             self.assertEqual(disabled["lateness_deduction"],0)
             db.session.add(PayrollRateVersion(effective_from=day,rates=DEFAULT_RATES,
-                policy=dict(DEFAULT_POLICY,deduct_lateness=True),reason="Authorized company attendance policy"))
+                policy=dict(DEFAULT_POLICY,deduct_lateness=True,attendance_deduction_basis="Reviewed company attendance rule for actual unworked time."),reason="Authorized company attendance policy"))
             db.session.commit()
             no_choice = self.post("/api/payroll/preview",data).json
             self.assertEqual(no_choice["lateness_deduction"],0)
             authorized = self.post("/api/payroll/preview",dict(data,use_attendance=True)).json
             self.assertAlmostEqual(authorized["lateness_deduction"],228.69)
             self.assertEqual(self.post("/api/payroll/preview",dict(data,use_attendance="false")).status_code,400)
+
+    def test_payroll_can_exclude_grace_without_changing_recorded_delay(self):
+        day=datetime(2026,12,3).date()
+        row=Attendance(employee=self.employee,shift=self.shift,shift_date=day,
+            time_in=to_utc(datetime(2026,12,3,9,20,30)),time_out=to_utc(datetime(2026,12,3,17)))
+        refresh_attendance(row);db.session.add(row)
+        db.session.add(PayrollRateVersion(effective_from=day,rates=DEFAULT_RATES,
+            policy=dict(DEFAULT_POLICY,deduct_lateness=True,late_deduction_mode="after_grace",
+                attendance_deduction_basis="Reviewed policy waives the first fifteen minutes of delay."),reason="Use employee grace allowance"))
+        db.session.commit()
+        result=self.post('/api/payroll/preview',{'employee_id':self.employee_id,'starts_on':str(day),
+            'ends_on':str(day),'frequency':'monthly','use_attendance':True}).json
+        self.assertEqual(result['attendance_summary']['late_seconds'],4830)
+        self.assertEqual(result['deductible_late_seconds'],3930)
+        self.assertEqual(result['lateness_deduction'],186.08)
+        self.assertEqual(result['attendance_deduction_details'][0]['recorded_late_seconds'],4830)
+        self.assertEqual(db.session.get(Attendance,row.id).late_seconds,4830)
+
+    def test_legacy_authorization_without_reviewed_basis_cannot_deduct(self):
+        day=datetime(2026,12,3).date()
+        row=Attendance(employee=self.employee,shift=self.shift,shift_date=day,
+            time_in=to_utc(datetime(2026,12,3,9)),time_out=to_utc(datetime(2026,12,3,17)))
+        refresh_attendance(row);db.session.add(row)
+        db.session.add(PayrollRateVersion(effective_from=day,rates=DEFAULT_RATES,
+            policy=dict(DEFAULT_POLICY,deduct_lateness=True),reason="Legacy enabled policy without documented basis"))
+        db.session.commit()
+        result=self.post('/api/payroll/preview',{'employee_id':self.employee_id,'starts_on':str(day),
+            'ends_on':str(day),'frequency':'monthly','use_attendance':True}).json
+        self.assertEqual(result['deductible_late_seconds'],0)
+        self.assertEqual(result['lateness_deduction'],0)
+        self.assertIn('reviewed attendance deduction policy',str(result['review_issues']))
+
+    def test_after_end_arrival_is_not_an_automatic_excessive_payroll_deduction(self):
+        day=datetime(2026,12,3).date()
+        row=Attendance(employee=self.employee,shift=self.shift,shift_date=day,
+            time_in=to_utc(datetime(2026,12,3,19)),time_out=to_utc(datetime(2026,12,3,20)))
+        refresh_attendance(row);db.session.add(row)
+        db.session.add(PayrollRateVersion(effective_from=day,rates=DEFAULT_RATES,
+            policy=dict(DEFAULT_POLICY,deduct_lateness=True,
+                attendance_deduction_basis="Reviewed actual unworked time policy with no punitive rounding."),reason="Reviewed company attendance policy"))
+        db.session.commit()
+        result=self.post('/api/payroll/preview',{'employee_id':self.employee_id,'starts_on':str(day),
+            'ends_on':str(day),'frequency':'monthly','use_attendance':True}).json
+        self.assertEqual(result['attendance_summary']['late_seconds'],39600)
+        self.assertEqual(result['lateness_deduction'],0)
+        self.assertTrue(result['attendance_deduction_details'][0]['needs_review'])
+        self.assertIn('exceed scheduled paid time',str(result['review_issues']))
+
+    def test_settings_require_basis_and_valid_grace_treatment_before_authorization(self):
+        db.session.query(Payroll).delete();db.session.commit()
+        data={'effective_from':'2026-12-04','rates':DEFAULT_RATES,'policy':dict(DEFAULT_POLICY,deduct_lateness=True),
+            'reason':'Reviewed attendance rules for the following payroll cutoff.'}
+        self.assertEqual(self.post('/api/settings/rates',data).status_code,400)
+        data['policy']['attendance_deduction_basis']='Applicable signed company attendance policy reviewed by HR.'
+        data['policy']['late_deduction_mode']={}
+        self.assertEqual(self.post('/api/settings/rates',data).status_code,400)
+        data['policy']['late_deduction_mode']='after_grace'
+        saved=self.post('/api/settings/rates',data)
+        self.assertEqual(saved.status_code,200,saved.json)
+        self.assertIn(data['policy']['attendance_deduction_basis'],self.client.get('/api/live-view?page=settings').json['html'])
 
     def test_employee_views_show_own_lateness_without_hr_dashboard_access(self):
         own = db.session.scalar(select(Employee).where(Employee.email=="employee@workforce.com"))

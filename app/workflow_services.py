@@ -14,6 +14,7 @@ from .services import local_date, local_now, shift_ranges, shift_window
 DEFAULT_POLICY = {"workdays_per_month": 22, "hours_per_day": 8,
                   "ordinary_ot_multiplier": 1.25,
                   "deduct_lateness": False, "deduct_undertime": False,
+                  "late_deduction_mode": "scheduled_start", "attendance_deduction_basis": "",
                   "deduct_absences": False, "deduct_unpaid_leave": False}
 CATEGORIES = ("Business meeting", "Client visit", "Company errand", "Fieldwork",
               "Missed scan", "Other authorized work")
