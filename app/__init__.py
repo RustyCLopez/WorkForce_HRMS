@@ -169,6 +169,8 @@ def create_app(test_config=None):
                 "rendering_error": getattr(g, "rendering_error", False)}
 
     app.jinja_env.filters["localtime"] = local_time
+    from .audit_display import audit_changes
+    app.jinja_env.filters["audit_changes"] = audit_changes
     app.jinja_env.filters["money"] = lambda value: f"₱{float(value or 0):,.2f}"
 
     @app.cli.command("init-db")

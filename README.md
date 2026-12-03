@@ -108,6 +108,8 @@ Forms show errors inside the form and preserve unsaved values. Saving shows a bu
 
 After updating this checkout, restart the server and use **Ctrl+F5** on the computer to load the current interface assets. The interface uses local assets and does not require an external font or UI service.
 
+Audit Trail details use readable field labels, formatted dates, Philippine timestamps and amounts. Updates show only changed fields with Before/After values; export events show their date range and file format. Original audit snapshots remain unchanged. Photo payloads and security values are hidden in the view, and long snapshots show up to 100 field changes. The audit display update passed 15 focused Python checks, 29 Node UI checks and a read-only MySQL page/live-view check.
+
 ## Your profile photo
 
 Super Admin, HR Admin, and Employee can open **My Profile** from the sidebar or click their account avatar/name at the top. Choose **Update photo**, select a JPG, PNG, or WebP up to 4 MB, review its preview, and save. The server validates the actual image, applies its EXIF orientation, crops it to 240 x 240, and stores a normalized JPEG rather than the original file or metadata.
