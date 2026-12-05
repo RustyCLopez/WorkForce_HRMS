@@ -89,6 +89,8 @@ def create_app(test_config=None):
     register_media(app)
     from .sample_data import register_sample_commands
     register_sample_commands(app)
+    from .local_setup import register_local_setup
+    register_local_setup(app)
 
     @login_manager.user_loader
     def load_user(user_id):
@@ -181,10 +183,14 @@ def create_app(test_config=None):
 
     @app.cli.command("check-db")
     @click.option("--connection-only", is_flag=True, help="Check connectivity before applying schema migrations.")
-    def check_db(connection_only):
+    @click.option("--require-account", is_flag=True, help="Require at least one configured login account.")
+    def check_db(connection_only, require_account):
         """Check the configured database before starting the local application."""
         try:
-            db.session.execute(select(1) if connection_only else select(User.id).limit(1)).first()
+            row = db.session.execute(select(1) if connection_only else select(User.id).limit(1)).first()
+            if require_account and (connection_only or row is None):
+                if db.session.scalar(select(User.id).limit(1)) is None:
+                    raise click.ClickException("This database has no login accounts. Run flask --app app setup-local, or create-admin if employee records already exist.")
         except (OperationalError, InterfaceError, DatabaseTimeoutError) as error:
             db.session.rollback()
             raise click.ClickException(

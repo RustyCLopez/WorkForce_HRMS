@@ -20,7 +20,7 @@ REGISTRY_KEY = "official_sample_employees_v1"
 LEGACY_NAMES = ("Isabella Reyes", "Gabriel Cruz", "Sofia Garcia", "Ethan Mendoza", "Olivia Ramos")
 
 
-def seed_employees(existing_rusty=None, adopt_legacy=False, hired_on=None, salary=Decimal("30000")):
+def seed_employees(existing_rusty=None, adopt_legacy=False, hired_on=None, salary=Decimal("30000"), *, commit=True):
     registry = db.session.scalar(select(Setting).where(Setting.key == REGISTRY_KEY).with_for_update())
     mapping = dict((registry.value if registry else {}).get("employees", {}))
     shift = db.session.scalar(select(Shift).where(Shift.name == "Morning").order_by(Shift.id))
@@ -69,7 +69,10 @@ def seed_employees(existing_rusty=None, adopt_legacy=False, hired_on=None, salar
         registry = Setting(key=REGISTRY_KEY)
         db.session.add(registry)
     registry.value = {"employees": mapping}
-    db.session.commit()
+    if commit:
+        db.session.commit()
+    else:
+        db.session.flush()
     return {"created": created, "updated": updated, "ids": list(mapping.values())}
 
 

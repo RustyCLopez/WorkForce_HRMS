@@ -21,7 +21,9 @@ if errorlevel 1 (
 if errorlevel 1 goto :failed
 ".venv\Scripts\python.exe" -m flask --app app db upgrade
 if errorlevel 1 goto :failed
-".venv\Scripts\python.exe" -m flask --app app check-db
+".venv\Scripts\python.exe" -m flask --app app setup-local
+if errorlevel 1 goto :failed
+".venv\Scripts\python.exe" -m flask --app app check-db --require-account
 if errorlevel 1 goto :failed
 echo.
 echo WorkForce - Human Resource Management System

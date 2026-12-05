@@ -6,13 +6,17 @@ A local Flask application with the approved SmartHR-inspired orange-and-white in
 
 Start MySQL in XAMPP, double-click **START_LOCAL.bat**, **START_MYSQL.bat**, or **START_PHONE.bat**, and keep its terminal open. All launchers enable phone attendance on the local network and print the computer's Wi-Fi/Ethernet URL. Open that printed address on the computer and phone; **http://127.0.0.1:5000** also works on the computer. The launcher creates a virtual environment and installs requirements if needed. Python 3.11 or newer is required. This development session was tested with Python 3.14.
 
-Sign in using the account provided during setup. Super Admins create HR accounts in Settings and employee portal accounts through the directory. The login screen does not display account credentials. Application records are stored in the MySQL database configured in the private `.env` file. Isolated SQLite fixtures are used only by the automated test suite.
+On a fresh database, the launcher asks you to choose and confirm an initial password (12 to 200 characters). It creates the three role accounts, five official employee records and Morning/Afternoon/Night shifts before opening the server. Existing accounts skip this prompt and keep their passwords and data. Super Admins create additional HR accounts in Settings and employee portal accounts through the directory. The login screen does not display passwords. Application records are stored in the MySQL database configured in the private `.env` file. Isolated SQLite fixtures are used only by the automated test suite.
+
+**A GitHub clone contains source code, not the accounts or database from another laptop.** Creating/importing the schema alone leaves the `user` table empty. Run the initial setup on each new database; credentials from another computer work only if you explicitly choose the same initial password there.
 
 Equivalent PowerShell commands:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m flask --app app db upgrade
+.\.venv\Scripts\python.exe -m flask --app app setup-local
 .\.venv\Scripts\python.exe run.py
 ```
 
@@ -28,7 +32,7 @@ Setup is already complete on this computer: the private `.env` uses **127.0.0.1:
 2. Create an empty `workforce_hrms` database in phpMyAdmin, or import `database/create_database.sql`.
 3. Copy `.env.example` to `.env` and configure `DATABASE_URL` for your local MySQL username, password, host, and port. URL-encode special characters in the database password.
 4. Generate a random session secret with the command below, then put it in `.env`.
-5. Apply the schema migration and create your own Super Admin.
+5. Apply the schema migration and run the initial account setup.
 6. Start **START_MYSQL.bat**, **START_LOCAL.bat**, or run `run.py`.
 
 ```powershell
@@ -36,11 +40,25 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
 # Edit .env before running the next commands.
 .\.venv\Scripts\python.exe -m flask --app app db upgrade
-.\.venv\Scripts\python.exe -m flask --app app create-admin
+.\.venv\Scripts\python.exe -m flask --app app setup-local
 .\.venv\Scripts\python.exe run.py
 ```
 
-Create shifts in Shift Scheduling, add employee records, and supply an initial password to give an employee portal access. Super Admins can add HR administrators in Settings. The initial MySQL migration is included. After future model changes, use `flask --app app db migrate -m "Describe change"` and review the migration before `db upgrade`. Use migrations instead of running `init-db` on an existing database.
+The new database has these logins after setup:
+
+| Role | Email |
+| --- | --- |
+| Super Admin | `admin@workforce.com` |
+| HR Admin | `hr@workforce.com` |
+| Employee (Rusty) | `employee@workforce.com` |
+
+Use the initial password you entered for all three accounts, then change individual passwords as needed. Passwords are stored as separate salted hashes, never plaintext. Setup never prints or saves the initial password to source files. Only Rusty's initial employee profile receives a login; add portal passwords through Employee Management for the other four profiles when needed. Historical attendance, photos and payroll from another laptop are not copied by cloning.
+
+If the app opens but none of the shared credentials work and the `user` table is empty, run `git pull`, then **START_PHONE.bat** again. Alternatively, run `db upgrade` and `setup-local` from the command block above. Choose the initial password when prompted. `check-db --require-account` reports a clear setup instruction if no account exists.
+
+`setup-local` is repeatable: when any account exists it does nothing and never resets a password or changes roles. If employee records already exist without any accounts, it stops and tells you to run `flask --app app create-admin`; this preserves those employee records. You can also use `create-admin` instead of the full setup when you want only an initial administrator. All initial shifts, employee links and accounts are committed together; a failed setup rolls back its changes. Existing shift definitions are kept unchanged.
+
+Edit the initial employee details and shifts to match your team. Add employee records and supply an initial password to give them portal access. Super Admins can add HR administrators in Settings. The initial MySQL migration is included. After future model changes, use `flask --app app db migrate -m "Describe change"` and review the migration before `db upgrade`. Use migrations instead of running `init-db` on an existing database.
 
 An Employee login can be provisioned before the employee's work details are available. To complete its profile, add an employee in the directory using the existing account's email. Leave the initial password blank to preserve that login. Only an active Employee account without a profile can be attached this way; administrator accounts cannot be claimed. Enter the actual employee details before using attendance, leave, or payroll for that person.
 
@@ -214,7 +232,7 @@ node --check app/static/live.js
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-The integration tests exercise the real Flask request lifecycle with CSRF protection enabled, using isolated SQLite databases. Shared fixtures use a fixed clock, with separate checks for month ends, leap years, shift boundaries, and year rollover. They cover protected screens, ownership, QR safeguards, leave, exact lateness, HR corrections (including clearing old checkout totals), cutoff validation/proration, default-shift history, reviewed deduction basis, grace treatment, excessive-delay safeguards, payroll snapshots/locks, reports, and commit-driven live updates. The current run passed 125 backend tests (including the optional two-session HTTP transport check) and 29 Node DOM tests. UI checks include effective-date fields, cutoff date selection, draft/QR preservation, employee multipart uploads, photo previews/removal, reconnects, late receipts, and visible zero counts. Employee media checks cover supported formats, invalid files/size, ownership, storage failure rollback, legacy conversion, private ID fields, idempotent seed adoption, preserved financial snapshots and media backup recovery. A disposable MySQL database also verified migration, backup/restore with actual media, unchanged QR validity after photo changes, late Time In/Time Out, duplicate rejection, payroll policy defaults and protected pages. The S3 adapter is checked with a mocked client; live cloud storage and the updated responsive layout still need team acceptance testing. Earlier desktop and 400-pixel checks covered Late Employees, Employee workspace, DTR and request layouts. Disposable XAMPP databases verified nonempty-schema migration/downgrade/upgrade, preserved identities/payroll snapshots, late/duplicate scans, HR recalculation, one-day preview proration/finalization rejection, dated default-shift resolution, and recorded-versus-deductible seconds saved with their monetary amount and PDF payslip. Larger concurrent MySQL load, physical scanner/phone, and team acceptance checks remain for your devices. All page routes were checked through Flask's HTTP test client.
+The integration tests exercise the real Flask request lifecycle with CSRF protection enabled, using isolated SQLite databases. Shared fixtures use a fixed clock, with separate checks for month ends, leap years, shift boundaries, and year rollover. They cover protected screens, ownership, QR safeguards, leave, exact lateness, HR corrections (including clearing old checkout totals), cutoff validation/proration, default-shift history, reviewed deduction basis, grace treatment, excessive-delay safeguards, payroll snapshots/locks, reports, and commit-driven live updates. The current run passed 139 backend tests (including the optional two-session HTTP transport check) and 29 Node DOM tests. UI checks include effective-date fields, cutoff date selection, draft/QR preservation, employee multipart uploads, photo previews/removal, reconnects, late receipts, and visible zero counts. Employee media checks cover supported formats, invalid files/size, ownership, storage failure rollback, legacy conversion, private ID fields, idempotent seed adoption, preserved financial snapshots and media backup recovery. A disposable MySQL database also verified migration, backup/restore with actual media, unchanged QR validity after photo changes, late Time In/Time Out, duplicate rejection, payroll policy defaults and protected pages. The S3 adapter is checked with a mocked client; live cloud storage and the updated responsive layout still need team acceptance testing. Earlier desktop and 400-pixel checks covered Late Employees, Employee workspace, DTR and request layouts. Disposable XAMPP databases verified nonempty-schema migration/downgrade/upgrade, preserved identities/payroll snapshots, late/duplicate scans, HR recalculation, one-day preview proration/finalization rejection, dated default-shift resolution, and recorded-versus-deductible seconds saved with their monetary amount and PDF payslip. Larger concurrent MySQL load, physical scanner/phone, and team acceptance checks remain for your devices. Fresh-clone setup checks also verified all three real role logins, initial shifts and employee links, cancelled/invalid password handling, transactional rollback and repeated setup without account resets. The same initial setup and login workflow passed against a disposable empty XAMPP MySQL database. All page routes were checked through Flask's HTTP test client.
 
 Optional UI tests (Node 26 on this development computer; Node is unnecessary to run the HRMS):
 
