@@ -1,0 +1,19 @@
+{% macro rate_field(key, label, percentage=false) -%}
+<div class="field"><label for="rate-{{ key }}">{{ label }}</label><div class="rate-input"><span aria-hidden="true">{{ '%' if percentage else '₱' }}</span><input id="rate-{{ key }}" name="rate_{{ key }}" data-rate-field="{{ key }}" data-rate-unit="{{ 'percent' if percentage else 'peso' }}" type="number" inputmode="decimal" min="{{ '0.01' if percentage else '1' }}" max="{{ '100' if percentage else '1000000' }}" step="any" value="{{ ((rates[key]|float) * 100)|round(8) if percentage else rates[key] }}" required aria-describedby="rate-units"></div></div>
+{%- endmacro %}
+<div class="rates-editor" data-rates-editor>
+  <div class="rates-section-heading"><h3>Contribution rates</h3><p id="rate-units">Enter employee shares as percentages. Salary floors and ceilings are monthly amounts in pesos.</p></div>
+  <div class="field"><label for="rate-version">Rate configuration name</label><input id="rate-version" name="rate_version" data-rate-field="version" value="{{ rates.version }}" required minlength="5" maxlength="180" placeholder="Reference schedules and applicable year"></div>
+  <div class="contribution-grid">
+    <fieldset class="contribution-panel"><legend>SSS</legend>{{ rate_field('sss_rate', 'Employee share (%)', true) }}{{ rate_field('sss_min', 'Salary credit floor (₱)') }}{{ rate_field('sss_max', 'Salary credit ceiling (₱)') }}</fieldset>
+    <fieldset class="contribution-panel"><legend>PhilHealth</legend>{{ rate_field('philhealth_rate', 'Employee share (%)', true) }}{{ rate_field('philhealth_min', 'Monthly salary floor (₱)') }}{{ rate_field('philhealth_max', 'Monthly salary ceiling (₱)') }}</fieldset>
+    <fieldset class="contribution-panel"><legend>Pag-IBIG</legend>{{ rate_field('pagibig_rate', 'Standard employee share (%)', true) }}{{ rate_field('pagibig_low_rate', 'Low-income employee share (%)', true) }}{{ rate_field('pagibig_max', 'Monthly salary ceiling (₱)') }}</fieldset>
+  </div>
+  <p class="form-hint">These fields retain the contribution formulas already used by WorkForce. Verify the applicable official schedules before saving a new effective configuration.</p>
+  <div class="rates-section-heading"><h3>Withholding tax brackets</h3><p>Each row contains the taxable-income threshold, fixed tax, and rate applied to income above that threshold. Keep all six brackets in increasing order.</p></div>
+  {% for key, label in [('monthly_tax','Monthly withholding'),('semi_monthly_tax','Semi-monthly withholding')] %}
+  <details id="rates-{{ key }}" class="rate-tax-table" open><summary>{{ label }} <span>6 brackets</span></summary><div class="table-scroll"><table><caption class="sr-only">{{ label }} tax brackets</caption><thead><tr><th scope="col">Bracket</th><th scope="col">Income above (₱)</th><th scope="col">Fixed tax (₱)</th><th scope="col">Excess rate (%)</th></tr></thead><tbody>
+    {% for row in rates[key] %}{% set row_number=loop.index %}<tr data-tax-row="{{ key }}"><th scope="row">{{ row_number }}</th>{% for value in row %}{% set column=loop.index0 %}<td><input id="rate-{{ key }}-{{ row_number }}-{{ column }}" name="rate_{{ key }}_{{ row_number }}_{{ column }}" data-tax-column="{{ column }}" aria-label="{{ label }} bracket {{ row_number }} {{ ['income threshold in pesos','fixed tax in pesos','excess rate percent'][column] }}" type="number" inputmode="decimal" min="0" max="{{ '100' if column==2 else '10000000' }}" step="any" value="{{ ((value|float)*100)|round(8) if column==2 else value }}" required {{ 'readonly' if row_number==1 }}></td>{% endfor %}</tr>{% endfor %}
+  </tbody></table></div><p class="form-hint">The first bracket remains zero. Percentages are converted automatically when saved.</p></details>
+  {% endfor %}
+</div>

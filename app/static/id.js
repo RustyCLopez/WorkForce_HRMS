@@ -3,6 +3,7 @@
 (() => {
   const card = document.getElementById("public-employee-card");
   if (!card) return;
+  const polling = document.body.dataset.realtimeTransport === "poll";
   const publicId = encodeURIComponent(card.dataset.id);
   let source = null;
   let access = true;
@@ -42,6 +43,7 @@
   }
 
   function connect() {
+    if (polling) return;
     if (!access || stopped || document.hidden || navigator.onLine === false || !("EventSource" in window) || (source && source.readyState !== EventSource.CLOSED)) return;
     lastSignal = Date.now();
     source = new EventSource(`/api/id/events/${publicId}`);

@@ -135,8 +135,11 @@ def storage():
             backend = FileStorage(config["MEDIA_ROOT"])
         elif kind == "s3":
             backend = S3Storage(config)
+        elif kind == "vercel_blob":
+            from .blob_storage import VercelBlobStorage
+            backend = VercelBlobStorage(config)
         else:
-            raise RuntimeError("Choose filesystem or s3 for MEDIA_STORAGE_BACKEND.")
+            raise RuntimeError("Choose filesystem, s3, or vercel_blob for MEDIA_STORAGE_BACKEND.")
         current_app.extensions["workforce_media"] = backend
     return backend
 

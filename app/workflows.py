@@ -160,12 +160,29 @@ def request_overtime():
     minutes = integer(data.get("requested_minutes"), "requested overtime minutes", 1, 1440)
     if not attendance.time_out or minutes > attendance.overtime_minutes:
         abort(400, "Requested overtime must fit the completed attendance overtime minutes.")
-    if db.session.scalar(select(OvertimeRequest.id).where(OvertimeRequest.attendance_id == attendance.id)):
-        abort(409, "This attendance already has an overtime request. Review its decision or cancel it before another work date.")
-    row = OvertimeRequest(employee_id=employee.id, attendance_id=attendance.id,
-                          requested_minutes=minutes, reason=text_value(data, "reason", 10, 1000))
-    db.session.add(row)
-    audit("Overtime requested", employee.number, after={"date": str(attendance.shift_date), "minutes": minutes}, reason=row.reason)
+    row = db.session.scalar(select(OvertimeRequest).where(OvertimeRequest.attendance_id == attendance.id)
+        .with_for_update().execution_options(populate_existing=True))
+    if row and row.status != "Cancelled":
+        abort(409, "This attendance already has an overtime request. Pending requests can be cancelled and submitted again; reviewed decisions remain in history.")
+    reason = text_value(data, "reason", 10, 1000)
+    before = None
+    if row:
+        # One request per attendance is kept by the existing unique constraint.
+        # Preserve the cancelled submission in audit before reusing that row.
+        before = {"status": row.status, "requested_minutes": row.requested_minutes,
+            "approved_minutes": row.approved_minutes, "reason": row.reason,
+            "review_reason": row.review_reason, "reviewed_by": row.reviewed_by,
+            "reviewed_at": row.reviewed_at.isoformat() if row.reviewed_at else None,
+            "created_at": row.created_at.isoformat()}
+        row.requested_minutes, row.reason, row.status = minutes, reason, "Pending"
+        row.approved_minutes, row.review_reason, row.reviewed_by, row.reviewed_at = 0, None, None, None
+        row.created_at = utcnow()
+    else:
+        row = OvertimeRequest(employee_id=employee.id, attendance_id=attendance.id,
+                              requested_minutes=minutes, reason=reason)
+        db.session.add(row)
+    audit("Overtime resubmitted" if before else "Overtime requested", employee.number, before=before,
+        after={"date": str(attendance.shift_date), "minutes": minutes, "status": "Pending"}, reason=row.reason)
     notify("Overtime needs review", f"{employee.name} requested {minutes} OT minutes for {attendance.shift_date}.", hr=True)
     db.session.commit()
     return jsonify(message="Overtime request submitted for HR approval.")

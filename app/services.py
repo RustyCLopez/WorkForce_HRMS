@@ -4,17 +4,18 @@ import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
+from zoneinfo import ZoneInfo
 
 from flask import abort, current_app, g, has_request_context, request
 from flask_login import current_user, login_required
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload
 
 from . import db
 from .models import Attendance, AuditLog, DefaultShiftHistory, Employee, LeaveRequest, Notification, Payroll, QRToken, ScanLog, Setting, ShiftAssignment, User, utcnow
 
-PH = timezone(timedelta(hours=8))
+PH = ZoneInfo("Asia/Manila")
 DEFAULT_RATES = {
     "version": "SSS 2025 / PhilHealth 2025 / Pag-IBIG 2024 / BIR 2023",
     "sss_rate": 0.05, "sss_min": 5000, "sss_max": 35000,
@@ -36,11 +37,11 @@ def local_date():
 def local_time(value, fmt="%I:%M %p"):
     if not value:
         return "—"
-    return value.replace(tzinfo=timezone.utc).astimezone(PH).strftime(fmt)
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).astimezone(PH).strftime(fmt)
 
 
 def to_utc(value):
-    return value.replace(tzinfo=PH).astimezone(timezone.utc).replace(tzinfo=None)
+    return (value if value.tzinfo else value.replace(tzinfo=PH)).astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def hr_required(fn):
@@ -76,10 +77,17 @@ def audit(action, entity, before=None, after=None, reason=None):
 
 
 def notify(title, message, employee=None, hr=False):
-    users = db.session.scalars(select(User).where(User.active.is_(True))).all()
-    for user in users:
-        if (hr and user.is_hr) or (employee and employee.user_id == user.id):
-            db.session.add(Notification(user_id=user.id, title=title, message=message))
+    recipients = []
+    if hr:
+        recipients.append(User.role.in_(("super_admin", "hr_admin")))
+    if employee and employee.user_id:
+        recipients.append(User.id == employee.user_id)
+    if not recipients:
+        return
+    # Select only recipient identifiers. A single attendance scan must not load
+    # every employee account into the session just to notify its employee and HR.
+    user_ids = db.session.scalars(select(User.id).where(User.active.is_(True), or_(*recipients)))
+    db.session.add_all(Notification(user_id=user_id, title=title, message=message) for user_id in user_ids)
 
 
 def read_date(value, label="date"):
@@ -156,20 +164,46 @@ def shift_window(shift, day):
     return start, end
 
 
-def attendance_day(employee, at=None):
+def attendance_day(employee, at=None, records=None):
+    """Resolve a scheduled session, including early arrivals before midnight.
+
+    Open sessions are handled by attendance_position first. Here a running
+    shift takes priority, followed by an upcoming shift whose scan window has
+    opened, then a late arrival for the most recently started working shift.
+    A completed overnight session can yield to the next eligible rotation.
+    """
     at = at or local_now()
-    previous = at.date() - timedelta(days=1)
-    prev_shift = shift_for(employee, previous)
-    if prev_shift and prev_shift.end <= prev_shift.start:
-        start, end = shift_window(prev_shift, previous)
-        today_shift = shift_for(employee, at.date())
-        if today_shift and str(at.weekday()) in today_shift.weekdays.split(","):
-            today_start, _ = shift_window(today_shift, at.date())
-            if at >= end and at >= today_start - timedelta(hours=2):
-                return at.date(), today_shift
-        if start <= at < start + timedelta(hours=24):
-            return previous, prev_shift
-    return at.date(), shift_for(employee, at.date())
+    today = at.date()
+    previous, tomorrow = today - timedelta(days=1), today + timedelta(days=1)
+    shifts = shift_ranges([employee], previous, tomorrow)
+    if records is None:
+        records = db.session.scalars(select(Attendance).options(joinedload(Attendance.shift)).where(
+            Attendance.employee_id == employee.id, Attendance.shift_date.between(previous, tomorrow))).all()
+    saved = {row.shift_date: row for row in records}
+    candidates = []
+    for day in (previous, today, tomorrow):
+        record = saved.get(day)
+        shift = record.shift if record and record.time_in else shifts.get((employee.id, day))
+        if not shift or (not (record and record.time_in) and str(day.weekday()) not in shift.weekdays.split(",")):
+            continue
+        start, end = shift_window(shift, day)
+        if day == previous and (end.date() == day or at >= start + timedelta(hours=24)):
+            continue
+        if start - timedelta(hours=2) <= at:
+            candidates.append((day, shift, record, start, end))
+    running = [item for item in candidates if item[3] <= at < item[4]]
+    upcoming = [item for item in candidates if at < item[3]]
+    if running:
+        active = max(running, key=lambda item: item[3])
+        if not (active[2] and active[2].time_out and upcoming):
+            return active[0], active[1]
+    if upcoming:
+        active = min(upcoming, key=lambda item: item[3])
+    elif candidates:
+        active = max(candidates, key=lambda item: item[3])
+    else:
+        return today, shifts.get((employee.id, today))
+    return active[0], active[1]
 
 
 def refresh_attendance(record):
@@ -182,7 +216,7 @@ def refresh_attendance(record):
     if record.time_in:
         # MySQL DATETIME stores whole seconds. Calculate from the saved precision.
         record.time_in = record.time_in.replace(microsecond=0)
-        local_in = record.time_in + timedelta(hours=8)
+        local_in = record.time_in.replace(tzinfo=timezone.utc).astimezone(PH).replace(tzinfo=None)
         if local_in > start + timedelta(minutes=record.shift.grace_minutes):
             record.punctuality_status = "Late"
             record.late_seconds = int((local_in - start).total_seconds())
@@ -191,7 +225,7 @@ def refresh_attendance(record):
             record.status = "Late" if record.punctuality_status == "Late" else "Present"
     if record.time_in and record.time_out:
         record.time_out = record.time_out.replace(microsecond=0)
-        local_out = record.time_out + timedelta(hours=8)
+        local_out = record.time_out.replace(tzinfo=timezone.utc).astimezone(PH).replace(tzinfo=None)
         record.worked_minutes = max(0, int((record.time_out - record.time_in).total_seconds() // 60) - record.shift.break_minutes)
         record.undertime_minutes = max(0, int((end - local_out).total_seconds() // 60))
         record.overtime_minutes = min(record.worked_minutes,
@@ -199,13 +233,16 @@ def refresh_attendance(record):
 
 
 def issue_qr(employee):
-    db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    employee = db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update()
+        .execution_options(populate_existing=True))
+    if employee is None:
+        abort(404)
     if employee.status != "Active":
         abort(400, "QR issuance is disabled for inactive employees.")
     db.session.query(QRToken).filter_by(employee_id=employee.id, revoked=False).update({"revoked": True})
     token = URLSafeTimedSerializer(current_app.secret_key, salt="workforce-attendance").dumps(
         {"employee_id": employee.id, "nonce": secrets.token_urlsafe(24)})
-    expiry = utcnow() + timedelta(seconds=current_app.config["QR_EXPIRY_SECONDS"])
+    expiry = utcnow().replace(microsecond=0) + timedelta(seconds=current_app.config["QR_EXPIRY_SECONDS"])
     db.session.add(QRToken(employee_id=employee.id, digest=hashlib.sha256(token.encode()).hexdigest(), expires_at=expiry))
     audit("QR issued", f"Employee {employee.number}")
     db.session.commit()
@@ -228,27 +265,37 @@ def inspect_qr(token, lock=False):
         return employee, qr, "Invalid", "This employee QR is not valid."
     if qr.revoked:
         return employee, qr, "Invalid", "A newer QR code has been issued."
-    if qr.expires_at < utcnow():
+    if qr.expires_at <= utcnow():
         return employee, qr, "Expired", "This QR code expired. Generate a fresh code."
     if qr.consumed_at:
         return employee, qr, "Duplicate", "This QR has already been scanned. Refresh the employee QR for the next action."
     return employee, qr, None, None
 
 
-def attendance_position(employee, lock=False):
+def attendance_position(employee, lock=False, now=None):
     """Resolve the same shift and attendance rules for scanners and phone cards."""
     def find(query):
         return db.session.scalar(query.with_for_update() if lock else query)
 
-    record = find(select(Attendance).where(Attendance.employee_id == employee.id,
-        Attendance.time_in.is_not(None), Attendance.time_out.is_(None)).order_by(Attendance.shift_date.desc()))
-    day, shift = attendance_day(employee)
+    now = now or utcnow()
+    at = now.replace(tzinfo=timezone.utc).astimezone(PH).replace(tzinfo=None)
+    query = select(Attendance).where(Attendance.employee_id == employee.id,
+        Attendance.time_in.is_not(None), Attendance.time_out.is_(None)).order_by(Attendance.shift_date).limit(2)
+    open_records = db.session.scalars(query.with_for_update() if lock else query).all()
+    record = open_records[0] if open_records else None
     if record:
         day, shift = record.shift_date, record.shift
-        if (utcnow() - record.time_in) > timedelta(hours=24):
+        if len(open_records) > 1:
+            return record, day, shift, "Rejected", "Multiple shifts are still open. Ask HR to correct the attendance records before scanning again."
+        if record.time_in > now:
+            return record, day, shift, "Rejected", "The saved Time In is ahead of the server clock. Ask HR to review the attendance record."
+        if (now - record.time_in) > timedelta(hours=24):
             return record, day, shift, "Rejected", "An earlier shift is still open. Ask HR to correct the attendance record."
     else:
+        day, shift = attendance_day(employee, at)
         record = find(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date == day))
+        if record and record.time_in:
+            shift = record.shift
     approved_leave = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
         LeaveRequest.status == "Approved", LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day))
     finalized = db.session.scalar(select(Payroll).where(Payroll.employee_id == employee.id,
@@ -256,28 +303,33 @@ def attendance_position(employee, lock=False):
     outcome, detail = None, None
     if finalized:
         outcome, detail = "Rejected", "This payroll period is finalized. HR must arrange controlled reprocessing before attendance can change."
-    elif not shift or str(day.weekday()) not in shift.weekdays.split(","):
+    elif not shift or (not (record and record.time_in) and str(day.weekday()) not in shift.weekdays.split(",")):
         outcome, detail = "Rejected", "No assigned working shift today. Ask HR to check your schedule."
-    elif approved_leave and not record:
+    elif approved_leave and not (record and record.time_in):
         outcome, detail = "Rejected", "You are on approved leave for this shift. Ask HR to review your leave first."
     elif record and record.time_out:
-        outcome, detail = "Duplicate", "Attendance Already Completed for this shift."
-    elif record and (utcnow() - record.time_in).total_seconds() < current_app.config["SCAN_COOLDOWN_SECONDS"]:
-        outcome, detail = "Cooldown", "Please wait before scanning again. Your Time In is already recorded."
-    elif not record:
+        outcome, detail = ("Duplicate", "Attendance Already Completed for this shift.") if record.time_in else (
+            "Rejected", "This attendance record has a Time Out without a Time In. Ask HR to correct it.")
+    elif record and record.time_in and (now - record.time_in).total_seconds() < current_app.config["SCAN_COOLDOWN_SECONDS"]:
+        remaining = math.ceil((record.time_in + timedelta(seconds=current_app.config["SCAN_COOLDOWN_SECONDS"]) - now).total_seconds())
+        unit = "second" if remaining == 1 else "seconds"
+        outcome, detail = "Cooldown", f"Please wait {remaining} {unit} before scanning again. Your Time In is already recorded."
+    elif not record or not record.time_in:
         start, end = shift_window(shift, day)
         opens = start - timedelta(hours=2)
-        if local_now() < opens:
+        if at < opens:
             outcome, detail = "Rejected", f"Time In opens on {opens:%d %b %Y at %I:%M %p} PHT for your assigned shift ({shift.name})."
     return record, day, shift, outcome, detail
 
 
 def phone_attendance_state(employee, qr_ready=True, message=None):
-    record, day, shift, outcome, detail = attendance_position(employee)
+    now = utcnow()
+    record, day, shift, outcome, detail = attendance_position(employee, now=now)
+    started = bool(record and record.time_in)
     cooldown = 0
-    if record and record.time_in and not record.time_out:
-        cooldown = max(0, math.ceil((record.time_in + timedelta(seconds=current_app.config["SCAN_COOLDOWN_SECONDS"]) - utcnow()).total_seconds()))
-    completed = bool(record and record.time_out)
+    if started and not record.time_out:
+        cooldown = max(0, math.ceil((record.time_in + timedelta(seconds=current_app.config["SCAN_COOLDOWN_SECONDS"]) - now).total_seconds()))
+    completed = bool(started and record.time_out)
     window_label = "No working shift assigned"
     if shift:
         start, end = shift_window(shift, day)
@@ -286,7 +338,7 @@ def phone_attendance_state(employee, qr_ready=True, message=None):
             window_label += f" (ends {end:%d %b %Y})"
     if completed:
         action_help = "Both attendance actions are complete for this shift."
-    elif record:
+    elif started:
         if cooldown:
             action_help = f"Time Out is available in {cooldown} seconds. " + ("Keep this card open until then." if qr_ready else "Then generate and scan a fresh QR for Time Out.")
         else:
@@ -298,11 +350,11 @@ def phone_attendance_state(employee, qr_ready=True, message=None):
         "shift_date": day.isoformat(), "date_label": day.strftime("%d %b %Y"),
         "shift_name": shift.name if shift else "No shift assigned",
         "shift_window_label": window_label, "action_help": action_help,
-        "presence_status": record.presence_status if record else "Not recorded",
-        "punctuality_status": record.punctuality_status if record else "Not recorded",
-        "late_minutes": float(record.late_minutes or 0) if record else 0,
-        "late_seconds": record.late_seconds if record else 0,
-        "late_label": record.late_label if record else "0 min",
+        "presence_status": record.presence_status if started else "Not recorded",
+        "punctuality_status": record.punctuality_status if started else "Not recorded",
+        "late_minutes": float(record.late_minutes or 0) if started else 0,
+        "late_seconds": record.late_seconds if started else 0,
+        "late_label": record.late_label if started else "0 min",
         "grace_minutes": shift.grace_minutes if shift else 0,
         "time_in": record.time_in.isoformat() + "Z" if record and record.time_in else None,
         "time_out": record.time_out.isoformat() + "Z" if record and record.time_out else None,
@@ -310,48 +362,73 @@ def phone_attendance_state(employee, qr_ready=True, message=None):
         "time_out_label": local_time(record.time_out, "%I:%M:%S %p") if record and record.time_out else "Not recorded",
         "time_in_date": local_time(record.time_in, "%d %b %Y") if record and record.time_in else "",
         "time_out_date": local_time(record.time_out, "%d %b %Y") if record and record.time_out else "",
-        "status": "Shift completed" if completed else "On duty" if record and record.time_in else "Time In unavailable" if outcome else "Awaiting Time In",
-        "can_time_in": bool(qr_ready and not outcome and not record),
-        "can_time_out": bool(qr_ready and not outcome and record and not completed),
+        "status": "Shift completed" if completed else "On duty" if started else "Time In unavailable" if outcome else "Awaiting Time In",
+        "next_action": None if completed else "Time Out" if started else "Time In",
+        "can_time_in": bool(qr_ready and not outcome and not started),
+        "can_time_out": bool(qr_ready and not outcome and started and not completed),
         "qr_ready": qr_ready, "cooldown_seconds": cooldown,
         "message": message or detail or "Confirm your identity, then choose the available attendance action.",
-        "server_time": utcnow().isoformat() + "Z",
+        "server_time": now.isoformat() + "Z",
     }
 
 
-def record_scan(token, expected_action=None, source="QR Scan"):
+def record_scan(token, expected_action=None, source="QR Scan", *, include_receipt=False):
     employee, qr, outcome, detail = inspect_qr(token)
     record = None
+    recorded_at = None
     if not outcome:
         # Always lock employee before QR rows, matching the issuance lock order.
         employee = db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update().execution_options(populate_existing=True))
         employee, qr, outcome, detail = inspect_qr(token, lock=True)
     if not outcome:
-        record, day, shift, outcome, detail = attendance_position(employee, lock=True)
+        # Capture one server instant after acquiring the locks. Client clocks and
+        # lock-wait time cannot change the selected shift or saved timestamps.
+        recorded_at = utcnow().replace(microsecond=0)
+        if qr.expires_at <= recorded_at:
+            outcome, detail = "Expired", "This QR code expired. Generate a fresh code."
+    if not outcome:
+        record, day, shift, outcome, detail = attendance_position(employee, lock=True, now=recorded_at)
         if not outcome:
-            action = "Time Out" if record else "Time In"
+            action = "Time Out" if record and record.time_in else "Time In"
             if expected_action and expected_action != action:
                 outcome, detail = "Conflict", f"{expected_action} is not available. Refresh the card and use {action}."
             else:
-                if not record:
-                    record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day, time_in=utcnow(), source=source)
+                if action == "Time In":
+                    if not record:
+                        record = Attendance(employee_id=employee.id, shift_id=shift.id, shift_date=day)
+                        db.session.add(record)
                     record.shift = shift
-                    db.session.add(record)
+                    record.time_in, record.source = recorded_at, source
                     outcome, detail = "Time In", f"{employee.name} successfully clocked in."
                 else:
-                    record.time_out = utcnow()
+                    record.time_out = recorded_at
                     outcome, detail = "Time Out", f"{employee.name} successfully clocked out."
                 refresh_attendance(record)
                 if outcome == "Time In" and record.punctuality_status == "Late":
                     detail = f"{employee.name} clocked in. Present and Late: {record.late_label}."
-                qr.consumed_at = utcnow()
+                qr.consumed_at = recorded_at
                 notify(outcome + " recorded", detail, employee=employee, hr=True)
     db.session.add(ScanLog(employee_id=employee.id if employee else None, actor_id=current_user.id if current_user.is_authenticated else None,
-                           outcome=outcome, detail=detail, device=request.user_agent.string[:180]))
+                           outcome=outcome, detail=detail, device=request.user_agent.string[:180],
+                           created_at=recorded_at or utcnow().replace(microsecond=0)))
+    result = {"outcome": outcome, "message": detail, "success": outcome in {"Time In", "Time Out"},
+              **({"presence_status": record.presence_status, "punctuality_status": record.punctuality_status,
+                  "late_minutes": float(record.late_minutes), "late_seconds": record.late_seconds} if record else {})}
+    # Only the authenticated HR kiosk requests this receipt. Keep public phone
+    # responses on their existing, separately scoped identity workflow.
+    if include_receipt and result["success"]:
+        recorded_at = record.time_in if outcome == "Time In" else record.time_out
+        result["receipt"] = {
+            "employee": {"name": employee.name, "number": employee.number,
+                         "department": employee.department, "position": employee.position,
+                         "photo_url": employee.photo_url},
+            "recorded_at": recorded_at.isoformat() + "Z",
+            "recorded_at_label": local_time(recorded_at, "%d %b %Y · %I:%M:%S %p PHT"),
+            "shift_date": record.shift_date.isoformat(), "shift_name": record.shift.name,
+            "late_label": record.late_label,
+        }
     db.session.commit()
-    return {"outcome": outcome, "message": detail, "success": outcome in {"Time In", "Time Out"},
-            **({"presence_status": record.presence_status, "punctuality_status": record.punctuality_status,
-                "late_minutes": float(record.late_minutes), "late_seconds": record.late_seconds} if record else {})}
+    return result
 
 
 def payroll_rates(day=None):

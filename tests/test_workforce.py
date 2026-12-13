@@ -367,7 +367,7 @@ class WorkForceTests(unittest.TestCase):
             self.assertEqual(response.json["state"]["status"], "Shift completed")
             self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 1)
             roster = self.client.get("/api/attendance/live?date=2026-11-26").json["html"]
-            self.assertIn("08:06 AM", roster)
+        self.assertIn("08:06:05 AM", roster)
 
     def test_phone_qr_expiry_revocation_and_input_validation(self):
         token = self.post(f"/api/qr/{self.employee_id}").json["token"]
@@ -432,7 +432,7 @@ class WorkForceTests(unittest.TestCase):
         self.assertEqual(db.session.query(Attendance).filter_by(employee_id=self.employee_id).count(), 0)
 
     def test_phone_allows_late_time_in_and_uses_dated_assignment(self):
-        now = datetime(2026, 11, 26, 19, 27)
+        now = datetime.combine(local_date(), time(19, 27))
         with patch("app.services.local_now", return_value=now), patch("app.services.utcnow", return_value=to_utc(now)):
             token = self.post(f"/api/qr/{self.employee_id}").json["token"]
             visitor, _, html = self.phone_card(token)
@@ -444,7 +444,7 @@ class WorkForceTests(unittest.TestCase):
             self.assertTrue(state["can_time_in"])
             afternoon = db.session.scalar(select(Shift).where(Shift.name == "Afternoon"))
             assigned = self.post("/api/schedules", {"employee_id": self.employee_id, "shift_id": afternoon.id,
-                "starts_on": "2026-11-26", "ends_on": "2026-11-26"})
+                "starts_on": str(now.date()), "ends_on": str(now.date())})
             self.assertEqual(assigned.status_code, 200)
             state = visitor.get(endpoint).json["state"]
             self.assertEqual(state["shift_name"], "Afternoon")

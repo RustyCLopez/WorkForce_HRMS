@@ -1,9 +1,10 @@
 <section class="card">
   <div class="directory-heading"><div><h2>Accountability, Built In</h2><p>Attendance adjustments, payroll decisions, and access changes.</p></div><span class="muted-pill">{{ pagination.total }} searchable records</span></div>
   <form class="filter-bar" method="get">
-    <div class="search-input">{{ icon('search',17) }}<input name="q" value="{{ q }}" placeholder="Search actor, action, record, or reason" aria-label="Search audit logs"></div>
-    <label class="sr-only" for="history-start">From</label><input id="history-start" type="date" name="start" value="{{ request.args.get('start','') }}">
-    <label class="sr-only" for="history-end">To</label><input id="history-end" type="date" name="end" value="{{ request.args.get('end','') }}"><button class="button secondary">Search</button>
+    <div class="field filter-search"><label for="audit-search">Search audit logs</label><div class="search-input">{{ icon('search',17) }}<input id="audit-search" name="q" value="{{ q }}" placeholder="Actor, action, record, or reason" aria-label="Search audit logs"></div></div>
+    <div class="field"><label for="history-start">From</label><input id="history-start" type="date" name="start" value="{{ request.args.get('start','') }}"></div>
+    <div class="field"><label for="history-end">To</label><input id="history-end" type="date" name="end" value="{{ request.args.get('end','') }}"></div>
+    <div class="filter-actions"><button class="button secondary" type="submit">Search</button></div>
   </form>
   <div class="table-scroll"><table class="audit-table">
     <thead><tr><th>When (PHT)</th><th>Actor</th><th>Action</th><th>Record</th><th>Reason / details</th></tr></thead>

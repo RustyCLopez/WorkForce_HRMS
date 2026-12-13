@@ -83,6 +83,10 @@ def event_stream(authorized):
     during waits. Reconnection revalidates the signed session/QR every 30s.
     """
     app = current_app._get_current_object()
+    if app.config.get("REALTIME_TRANSPORT") == "poll":
+        # Each short, authorized live-view request reads the shared database.
+        # A process-local stream cannot broadcast to other serverless workers.
+        return Response(status=204)
     broker = app.extensions["workforce_realtime"]
     heartbeat = app.config["REALTIME_HEARTBEAT_SECONDS"]
     lifetime = app.config["REALTIME_STREAM_SECONDS"]

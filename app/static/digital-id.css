@@ -1,0 +1,38 @@
+/* The shared public identity card, including its phone QR attendance view. */
+.digital-id-page { width: 100%; max-width: 480px; min-height: 100dvh; padding: 30px 22px 28px; }
+.digital-id-page > .brand { margin-bottom: 24px; font-size: 25px; gap: 8px; }
+.digital-id-page .public-id { width: 100%; border: 1px solid #e2e7ee; border-radius: 20px; background: #fff; box-shadow: 0 12px 35px #283e5810, 0 2px 5px #283e5805; }
+.digital-id-page .id-top-strip { position: relative; isolation: isolate; overflow: hidden; padding: 21px 24px 62px; min-height: 126px; background: linear-gradient(115deg,#ce4822,#bf421f); align-items: flex-start; text-align: left; }
+.id-top-strip::before, .id-top-strip::after { content: ""; position: absolute; z-index: -1; border: 22px solid #ffffff0d; width: 160px; height: 160px; border-radius: 50%; right: -35px; top: -80px; pointer-events: none; }
+.id-top-strip::after { width: 105px; height: 105px; border-width: 1px; right: 24px; top: 37px; }
+.id-card-title { display: grid; gap: 4px; }
+.id-card-title small { color: #fff; font-size: 10px; font-weight: 600; letter-spacing: .12em; }
+.id-card-title strong { color: #fff; font-size: 18px; font-weight: 650; letter-spacing: -.3px; }
+.id-shield { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border: 1px solid #ffffff40; border-radius: 10px; background: #ffffff14; color: #fff; }
+.digital-id-page .public-id-body { position: relative; margin-top: -49px; padding: 0 24px 22px; background: transparent; }
+.id-photo-wrap { display: inline-flex; padding: 5px; background: #fff; border-radius: 50%; box-shadow: 0 4px 18px #713c1912; }
+.digital-id-page .id-photo-wrap .avatar.large { width: 108px; height: 108px; border: 0; box-shadow: none; object-fit: cover; background: #fff3eb; }
+.id-photo-wrap .default-avatar svg { width: 44px; height: 44px; }
+.digital-id-page .public-id h1 { color: #27364b; font-size: 25px; line-height: 1.3; margin: 16px 0 5px; letter-spacing: -.5px; overflow-wrap: anywhere; }
+.digital-id-page .public-id p { font-size: 14px; line-height: 1.5; color: #69778b; margin: 0 0 11px; }
+.id-department { display: inline-flex; align-items: center; justify-content: center; gap: 7px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; padding: 6px 11px; font-size: 12px; color: #5e6c7f; background: #fff; border-color: #e5eaf0; border-radius: 8px; }
+.id-identity-details { margin: 21px 0 0; padding: 15px 12px; background: #f7f9fc; border: 1px solid #eaf0f5; border-radius: 12px; }
+.id-identity-details dt { font-size: 10px; font-weight: 600; color: #65758b; text-transform: uppercase; letter-spacing: .1em; }
+.id-identity-details dd { margin: 6px 0 0; }
+.digital-id-page .id-identity-details .employee-number { display: block; margin: 0; color: #3a4c64; font-size: 22px; font-weight: 600; letter-spacing: 1.5px; font-variant-numeric: tabular-nums; line-height: 1.4; overflow-wrap: anywhere; }
+.digital-id-page .id-bottom-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 15px 22px; background: #fff; border-top: 1px solid #edf0f5; }
+.id-bottom-strip > span:first-child { color: #6c7b8f; font-size: 12px; letter-spacing: 0; }
+.id-bottom-strip .badge { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid #dcefe5; border-radius: 7px; font-size: 12px; font-weight: 550; }
+.id-actions { margin-top: 16px; }
+.digital-id-page .id-photo-action { width: 100%; margin: 0; min-height: var(--control-height); font-size: 14px; background: #fff; border-color: #dee5ed; color: #596b82; box-shadow: 0 2px 6px #283e5804; }
+.digital-id-page .id-photo-action:hover { color: #c14c27; border-color: #f0c9b8; background: #fffaf7; }
+.digital-id-page .id-privacy { max-width: 45ch; margin: 22px auto 0; color: #6a778b; font-size: 11px; line-height: 1.7; }
+.phone-attendance-page .phone-attendance { margin-top: 22px; }
+@media (max-width: 400px) {
+  .digital-id-page { padding: 24px 16px; }
+  .digital-id-page .id-top-strip { padding-left: 20px; padding-right: 20px; }
+  .digital-id-page .public-id-body { padding-left: 18px; padding-right: 18px; }
+  .digital-id-page .public-id h1 { font-size: 23px; }
+  .digital-id-page .id-bottom-strip { padding: 14px 18px; }
+  .id-bottom-strip > span:first-child { font-size: 11px; }
+}

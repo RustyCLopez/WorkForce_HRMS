@@ -1,3 +1,13 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "regions": ["sin1"],
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 30,
+      "includeFiles": "app/**",
+      "excludeFiles": "{.env*,**/.env*,.git/**,.vercel/**,.venv/**,venv/**,node_modules/**,instance/**,artifacts/**,dist/**,tests/**,docs/**,database/**,scripts/**,migrations/**,**/__pycache__/**,**/*.pyc,**/*.log,**/*.sqlite*,**/*.sql,**/*.dump,**/*.zip}"
+    }
+  },
+  "routes": [{ "src": "/(.*)", "dest": "/api/index.py" }]
 }

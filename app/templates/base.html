@@ -10,18 +10,25 @@
   <title>{{ title|default('Welcome') }} · WorkForce</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='9') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='14') }}">
+  {% if page=='reports' %}<link rel="stylesheet" href="{{ url_for('static', filename='reports.css', v='1') }}">{% endif %}
+  {% if page=='settings' %}<link rel="stylesheet" href="{{ url_for('static', filename='rates-editor.css', v='1') }}"><script src="{{ url_for('static', filename='rates-editor.js', v='1') }}" defer></script>{% endif %}
+  {% block extra_styles %}{% endblock %}
   <script src="{{ url_for('static', filename='vendor/morphdom-2.7.8.min.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='app.js', v='8') }}" defer></script>
-  <script src="{{ url_for('static', filename='live.js', v='8') }}" defer></script>
-  <script src="{{ url_for('static', filename='workspace.js', v='8') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js', v='11') }}" defer></script>
+  {% if signed_in and current_user.is_hr and page=='attendance' %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='camera-scanner.css', v='2') }}">
+  <script src="{{ url_for('static', filename='vendor/jsQR-1.4.0.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='camera-scanner.js', v='1') }}" defer></script>
+  {% endif %}
+  <script src="{{ url_for('static', filename='live.js', v='9') }}" defer></script>
+  <script src="{{ url_for('static', filename='workspace.js', v='10') }}" defer></script>
 </head>
-<body data-role="{{ current_user.role if not database_unavailable and not rendering_error and current_user.is_authenticated else '' }}" data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
+<body data-realtime-transport="{{ config.REALTIME_TRANSPORT }}" data-icon-sprite="{{ url_for('static', filename='icons.svg', v='2') }}" data-role="{{ current_user.role if not database_unavailable and not rendering_error and current_user.is_authenticated else '' }}" data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
 {% block layout %}
 <a class="skip-link" href="#main">Skip to content</a>
 <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
-  <div class="sidebar-brand"><a class="brand" href="{{ url_for('web.dashboard') }}"><img src="{{ url_for('static', filename='logo.svg') }}" alt="" width="35" height="35"><span>Work<span>Force</span><small>PEOPLE. WORK. CONNECTED.</small></span></a><button class="icon-button sidebar-close" id="menu-close" aria-label="Close navigation" type="button">{{ icon('close') }}</button></div>
-  <div class="workspace"><span class="workspace-icon">{{ icon('shield' if current_user.is_hr else 'id',20) }}</span><span>{{ 'Administration' if current_user.role=='super_admin' else 'People Operations' if current_user.is_hr else 'My Workspace' }}<small>{{ role_name }} workspace</small></span></div>
+  <div class="sidebar-brand"><a class="brand" href="{{ url_for('web.dashboard') }}" aria-label="WorkForce home"><img src="{{ url_for('static', filename='logo.svg') }}" alt="" width="34" height="34"><span>Work<span>Force</span></span></a><button class="icon-button sidebar-close" id="menu-close" aria-label="Close navigation" type="button">{{ icon('close') }}</button></div>
   <nav aria-label="Main navigation">
   {% if current_user.is_hr %}
     <p class="nav-label">WORKSPACE</p>
@@ -37,28 +44,26 @@
     {% for slug,label,glyph in [('audit','Audit Trail','shield'),('settings','Settings','settings')] %}<a class="nav-item {{ 'selected' if page==slug }}" {% if page==slug %}aria-current="page"{% endif %} href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
     {% endif %}
   {% else %}
-    <p class="nav-label">MY WORKSPACE</p>
-    {% for slug,label,glyph in [('portal','My Overview','grid'),('attendance','My Attendance','clock'),('dtr','My DTR','chart'),('requests','My Work Requests','edit'),('schedules','My Schedule','calendar'),('leave','My Leave','leaf'),('payroll','My Payslips','wallet')] %}<a class="nav-item {{ 'selected' if page==slug }}" {% if page==slug %}aria-current="page"{% endif %} href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
+    <p class="nav-label">WORKDAY</p>
+    {% for slug,label,glyph in [('portal','Overview','grid'),('attendance','Attendance','clock'),('dtr','Daily Time Records','chart'),('requests','Work Requests','edit'),('schedules','Schedule','calendar'),('leave','Leave','leaf'),('payroll','Payslips','wallet')] %}<a class="nav-item {{ 'selected' if page==slug }}" {% if page==slug %}aria-current="page"{% endif %} href="{{ url_for('web.page',page=slug) }}">{{ icon(glyph) }}<span>{{ label }}</span></a>{% endfor %}
   {% endif %}
-    <p class="nav-label">MY ACCOUNT</p>
-    <a class="nav-item {{ 'selected' if page=='profile' }}" {% if page=='profile' %}aria-current="page"{% endif %} href="{{ url_for('web.page',page='profile') }}">{{ icon('id') }}<span>My Profile</span></a>
   </nav>
-  <div class="sidebar-bottom"><div class="local-note">{{ icon('shield',18) }}<div>WorkForce HRMS<small>Your people, connected</small></div></div><div class="sidebar-footer"><span class="online-dot"></span>WorkForce v1.0<span>© {{ today.year }}</span></div></div>
+  <div class="sidebar-bottom"><a class="nav-item {{ 'selected' if page=='profile' }}" {% if page=='profile' %}aria-current="page"{% endif %} href="{{ url_for('web.page',page='profile') }}">{{ icon('id') }}<span>My Profile</span></a></div>
 </aside>
 <button class="nav-backdrop" id="nav-backdrop" type="button" aria-label="Close navigation" hidden></button>
 <div class="app-shell">
   <header class="topbar">
     <button class="icon-button mobile-menu" id="menu-toggle" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">{{ icon('menu') }}</button>
-    <div class="breadcrumb"><span class="breadcrumb-workspace">{{ role_name }} workspace</span>{{ icon('chevron',13) }}<span>{{ title }}</span></div>
+    <div class="breadcrumb"><span>{{ title }}</span></div>
     <button class="workspace-search" type="button" data-open="workspace-search-dialog" aria-label="Find a page">{{ icon('search',18) }}<span>Find a page</span><kbd>Ctrl K</kbd></button>
     <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} <time id="workspace-date" datetime="{{ today }}">{{ today.strftime('%d %b %Y') }}</time></span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><a class="top-user" id="account-identity" href="{{ url_for('web.page',page='profile') }}" aria-label="Open your profile">{% include 'partials/user_identity.html' %}</a><form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
     <section class="notification-panel" id="notification-panel" hidden><div class="panel-heading"><h3>Notifications</h3><button class="text-button" id="mark-read">Mark all read</button></div><div id="notification-list"></div></section>
   </header>
   <main id="main">
     {% include 'flashes.html' %}
-    <div class="page-heading"><div><div class="eyebrow">{{ 'YOUR WORKDAY, CONNECTED' if current_user.role=='employee' else 'PEOPLE & OPERATIONS' if current_user.role=='hr_admin' else 'WORKFORCE ADMINISTRATION' }}</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="page-actions">{% block actions %}{% endblock %}</div></div>
+    {% if page!='portal' or not employee %}<div class="page-heading"><div><div class="eyebrow">{{ 'YOUR WORKDAY, CONNECTED' if current_user.role=='employee' else 'PEOPLE & OPERATIONS' if current_user.role=='hr_admin' else 'WORKFORCE ADMINISTRATION' }}</div><h1>{{ title }}</h1><p>{{ subtitle }}</p></div><div class="page-actions">{% block actions %}{% endblock %}</div></div>{% endif %}
     <div id="live-content">{% block content %}{% endblock %}</div>
-    <footer class="main-footer"><span>WorkForce <span class="footer-separator">/</span> {{ role_name }} workspace</span><span class="live-status" role="status"><span class="online-dot"></span><span id="live-label">Connecting live updates…</span></span></footer>
+    <footer class="main-footer"><span>Philippine Time (PHT)</span><span class="live-status" role="status"><span class="online-dot"></span><span id="live-label">Connecting live updates…</span></span></footer>
   </main>
 </div>
 {% endblock %}

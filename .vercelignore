@@ -1,0 +1,22 @@
+# Upload only runtime source and dependency definitions. Local records, employee
+# photos, backups, credentials, tests, build artifacts, and developer tools stay
+# on this computer. Migrations are applied separately before deployment.
+/*
+!api
+!app
+!requirements.txt
+!requirements-media.txt
+!.python-version
+!vercel.json
+
+# Keep generated/private files out even if they appear in a runtime directory.
+**/__pycache__/
+**/*.pyc
+**/.env
+**/.env.*
+**/*.log
+**/*.sqlite
+**/*.sqlite3
+**/*.sql
+**/*.dump
+**/*.zip

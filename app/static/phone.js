@@ -3,6 +3,7 @@
 (() => {
   const panel = document.getElementById("phone-attendance");
   if (!panel) return;
+  const polling = document.body.dataset.realtimeTransport === "poll";
   const node = id => document.getElementById(id);
   const form = node("phone-attendance-form");
   const buttons = [...form.querySelectorAll('button[name="action"]')];
@@ -144,6 +145,7 @@
   });
   node("phone-refresh").addEventListener("click", () => refresh(true));
   function connect() {
+    if (polling) return;
     if (!access || stopped || document.hidden || navigator.onLine === false || !("EventSource" in window) || (source && source.readyState !== EventSource.CLOSED)) return;
     lastSignal = Date.now();
     source = new EventSource(panel.dataset.events);

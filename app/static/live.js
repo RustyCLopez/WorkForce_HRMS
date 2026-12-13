@@ -4,6 +4,7 @@
   const content = document.getElementById("live-content");
   if (!content || document.body.dataset.authenticated !== "true") return;
   const page = document.body.dataset.page;
+  const polling = document.body.dataset.realtimeTransport === "poll";
   const label = document.getElementById("live-label");
   let source = null, promise = null, queued = false, timer, etag = null;
   let lastSignal = Date.now(), lastSuccess = 0, lastOptions, stopped = false;
@@ -79,7 +80,7 @@
 
   function received(updatedAt) {
     lastSuccess = Date.now();
-    const connected = Boolean(source && source.readyState === 1);
+    const connected = polling || Boolean(source && source.readyState === 1);
     status(connected ? `Live · Updated ${updatedAt || "just now"} PHT` : `Updated ${updatedAt || "just now"} PHT · reconnecting`, connected);
   }
 
@@ -165,6 +166,7 @@
     timer = setTimeout(() => { timer = null; refresh(); }, 60);
   }
   function connect() {
+    if (polling) return;
     if (stopped || document.hidden || navigator.onLine === false || !("EventSource" in window) || (source && source.readyState !== EventSource.CLOSED)) return;
     lastSignal = Date.now();
     source = new EventSource("/api/events");

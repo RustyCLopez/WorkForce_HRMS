@@ -1,2 +1,4 @@
 # Optional: private S3-compatible photo storage for hosts without persistent disks.
 boto3>=1.40,<2
+# Optional: private, persistent Vercel Blob employee photo storage (Python 3.11+).
+vercel-blob==0.6.4

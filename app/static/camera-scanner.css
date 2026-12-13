@@ -1,0 +1,93 @@
+/* The attendance kiosk shares the existing orange-and-white workspace theme. */
+dialog.scanner-dialog {
+  width: 980px;
+  max-width: calc(100vw - 40px);
+  padding: 28px;
+}
+.scanner-dialog .dialog-heading { margin-bottom: 22px; }
+.scanner-dialog .scanner-intro { margin-top: 7px; color: var(--muted); font-size: 14px; }
+.scanner-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.scanner-layout > *, .camera-controls > *, .scanner-entry-heading > div { min-width: 0; }
+.camera-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid #eadfd8;
+  border-radius: 15px;
+  background: #f8f5f2;
+}
+.camera-stage video { width: 100%; height: 100%; object-fit: contain; background: #17212d; }
+.camera-placeholder { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 26px; text-align: center; }
+.camera-placeholder > svg { color: var(--orange); padding: 12px; box-sizing: content-box; border-radius: 19px; background: #ffebe0; }
+.camera-placeholder strong { color: var(--ink); font-size: 17px; }
+.camera-placeholder span { color: #667182; font-size: 13px; line-height: 1.6; }
+.camera-stage-label {
+  position: absolute;
+  inset: auto auto 13px 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid #ffffff55;
+  border-radius: 7px;
+  background: #ffffffed;
+  color: #475466;
+  font-size: 11px;
+  pointer-events: none;
+}
+.camera-target { position: absolute; width: 54%; aspect-ratio: 1; border: 2px solid #ffb48d; border-radius: 18px; pointer-events: none; display: none; box-shadow: 0 0 0 999px #0b142333; }
+.camera-stage:has(video:not([hidden])) .camera-target { display: block; }
+.camera-controls { display: flex; gap: 12px; align-items: end; margin-top: 16px; }
+.camera-controls .field { flex: 1; margin: 0; }
+.camera-controls select { font-size: 13px; }
+.camera-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.camera-buttons .button { min-height: var(--control-height); }
+.camera-status { min-height: 42px; margin-top: 12px; font-size: 13px; line-height: 1.6; color: #526173; overflow-wrap: anywhere; }
+.camera-status.is-error { color: #a53727; }
+.camera-privacy { display: flex; align-items: flex-start; gap: 7px; font-size: 11px; color: #667182; }
+.camera-privacy > svg { margin-top: 2px; color: #448367; }
+.scanner-entry { padding: 20px; border: 1px solid #e8ecf1; border-radius: 15px; background: #fff; }
+.scanner-entry-heading { display: flex; gap: 11px; align-items: center; margin-bottom: 20px; }
+.scanner-mode-icon { display: grid; place-items: center; width: 43px; height: 43px; flex-shrink: 0; color: var(--orange); border-radius: 12px; background: var(--orange-light); }
+.scanner-entry-heading h3 { font-size: 16px; }
+.scanner-entry-heading p { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.scanner-dialog #scan-token { font-size: 13px; }
+.scanner-dialog #scan-result:empty { display: none; }
+.scanner-dialog #scan-result { margin-top: 16px; padding: 12px 13px; border: 1px solid #d3e8dc; border-radius: 9px; background: #f0f9f3; color: #246445; line-height: 1.6; overflow-wrap: anywhere; }
+.scanner-dialog #scan-result.error { background: #fff2ef; border-color: #efcec5; color: #a53727; }
+.scan-receipt { display: grid; gap: 12px; margin-top: 14px; padding: 15px; border: 1px solid #e3e8ee; border-radius: 10px; background: #f8fafc; overflow-wrap: anywhere; }
+.scan-receipt img { width: 54px; height: 54px; object-fit: cover; border-radius: 13px; }
+.scan-receipt strong { color: #263445; }
+.scan-receipt-person { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.scan-receipt-person > div { display: grid; gap: 3px; min-width: 0; }
+.scan-receipt-person > div > span { font-size: 12px; color: #5a687a; }
+.scan-receipt-avatar { position: relative; display: grid; place-items: center; flex: 0 0 54px; height: 54px; border-radius: 13px; background: #ffe9dc; color: #a63b1b; font-weight: 650; overflow: hidden; }
+.scan-receipt-avatar img { position: absolute; inset: 0; }
+.scan-receipt p, .scan-receipt small { color: #5a687a; font-size: 13px; line-height: 1.6; }
+.scan-receipt dl { display: grid; gap: 7px; margin: 0; font-size: 12px; }
+.scan-receipt dl > div { display: grid; grid-template-columns: minmax(80px, .8fr) minmax(0, 1.2fr); gap: 14px; }
+.scan-receipt dt { color: #667182; }
+.scan-receipt dd { margin: 0; color: #263445; font-weight: 600; }
+.scanner-instructions { margin-top: 22px; padding-top: 17px; border-top: 1px solid #edf0f3; }
+.scanner-instructions strong { font-size: 12px; color: #455367; }
+.scanner-instructions p { margin-top: 6px; font-size: 12px; color: #667182; line-height: 1.7; }
+.scanner-help { display: flex; gap: 9px; align-items: flex-start; margin-top: 23px; padding: 13px 15px; background: #fff7f0; color: #71533f; border: 1px solid #f2e2d5; border-radius: 11px; }
+.scanner-help > svg { margin-top: 2px; color: #b66237; }
+.scanner-help p { font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.scanner-help strong { font-weight: 600; }
+@media (max-width: 760px) {
+  dialog.scanner-dialog { width: calc(100% - 24px); max-width: none; padding: 23px 20px; }
+  .scanner-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .camera-stage { max-height: 330px; aspect-ratio: 4 / 3; }
+  .scanner-entry { padding: 18px; }
+}
+@media (max-width: 420px) {
+  .camera-controls { flex-wrap: wrap; }
+  .camera-controls .field { flex-basis: 100%; }
+  .camera-buttons, .camera-buttons .button { flex: 1; }
+  .camera-placeholder { padding: 20px; }
+  .camera-placeholder span { max-width: 220px; }
+}

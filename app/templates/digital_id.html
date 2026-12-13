@@ -1,17 +1,18 @@
 {% extends 'base.html' %}
 {% from 'macros.html' import icon, avatar %}
+{% block extra_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='digital-id.css', v='2') }}">{% endblock %}
 {% block layout %}
 <main class="digital-id-page {{ 'phone-attendance-page' if attendance_qr }}">
   <a class="brand" href="{{ url_for('web.dashboard') }}"><img src="{{ url_for('static',filename='logo.svg') }}" width="34" height="34" alt="">Work<span>Force</span></a>
   {% if employee %}
-  <section class="card public-id" id="public-employee-card" data-id="{{ employee.public_id }}">
+  <section class="card public-id" id="public-employee-card" data-id="{{ employee.public_id }}" aria-label="Employee digital identification">
     {% include 'partials/employee_card.html' %}
   </section>
   {% if current_user.is_authenticated %}
     {% if current_user.is_hr and (not employee.user or employee.user.role=='employee' or current_user.role=='super_admin') %}
-    <button type="button" class="button secondary id-photo-action" data-photo="{{ employee.id }}">{{ icon('edit',17) }} Update employee photo</button>
+    <div class="id-actions"><button type="button" class="button secondary id-photo-action" data-photo="{{ employee.id }}">{{ icon('camera',19) }} Update employee photo</button></div>
     {% elif employee.user_id==current_user.id %}
-    <button type="button" class="button secondary id-photo-action" data-open="profile-photo-dialog">{{ icon('edit',17) }} Update my photo</button>
+    <div class="id-actions"><button type="button" class="button secondary id-photo-action" data-open="profile-photo-dialog">{{ icon('camera',19) }} Update my photo</button></div>
     {% endif %}
   {% endif %}
   {% if attendance_qr %}
@@ -46,11 +47,27 @@
     <noscript><p>Enable JavaScript in your browser to record attendance.</p></noscript>
   </section>
   <p class="phone-help">Scan a fresh QR from the system for each Time In or Time Out. The recorded time is saved directly to WorkForce.</p>
+  {% if qr_refresh_employee %}
+  <form class="id-actions" method="post" action="{{ url_for('web.refresh_attendance_qr', employee_id=qr_refresh_employee.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="button secondary">{{ icon('qr',18) }} Refresh attendance QR</button>
+  </form>
+  {% endif %}
   {% endif %}
   {% else %}
-  <section class="card invalid-qr">{{ icon('qr',56) }}<h1>{{ outcome }} QR code</h1><p>{{ detail }}</p><p>Ask HR to generate a fresh attendance QR, then scan it with your phone camera.</p></section>
+  <section class="card invalid-qr">{{ icon('qr',56) }}<h1>{{ outcome }} QR code</h1><p>{{ detail }}</p>
+    {% if qr_refresh_employee %}
+    <form method="post" action="{{ url_for('web.refresh_attendance_qr', employee_id=qr_refresh_employee.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="button">{{ icon('qr',18) }} Generate a fresh attendance QR</button>
+    </form>
+    {% else %}
+    <p>Generate a fresh attendance QR in your workspace or ask HR for a new code.</p>
+    <a class="button secondary" href="{{ url_for('web.login') }}">Sign in to refresh your QR</a>
+    {% endif %}
+  </section>
   {% endif %}
   <small class="id-privacy">Only basic work identity is displayed. Private records remain protected.</small>
 </main>
 {% endblock %}
-{% block dialogs %}{% if employee and current_user.is_authenticated and current_user.is_hr %}{% include 'partials/employee_photo_dialog.html' %}{% endif %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js', v='8') }}" defer></script>{% elif employee %}<script src="{{ url_for('static', filename='id.js', v='8') }}" defer></script>{% endif %}{% endblock %}
+{% block dialogs %}{% if employee and current_user.is_authenticated and current_user.is_hr %}{% include 'partials/employee_photo_dialog.html' %}{% endif %}{% if attendance_qr and employee %}<script src="{{ url_for('static', filename='phone.js', v='9') }}" defer></script>{% elif employee %}<script src="{{ url_for('static', filename='id.js', v='9') }}" defer></script>{% endif %}{% endblock %}

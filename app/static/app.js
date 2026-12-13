@@ -53,8 +53,9 @@ function openDialog(id) {
   dialogOpeners.set(dialog, document.activeElement);
   for (const toggle of dialog.querySelectorAll("[data-password-toggle]")) {
     const input = document.getElementById(toggle.dataset.passwordToggle);
-    input.type = "password"; toggle.textContent = "Show";
+    input.type = "password";
     toggle.setAttribute("aria-label", "Show password"); toggle.setAttribute("aria-pressed", "false");
+    toggle.title = "Show password";
   }
   dialog.showModal();
   if (id === "payroll-dialog") schedulePayrollPreview();
@@ -320,23 +321,6 @@ on("submit", "[data-upload-form]", async (event, form) => {
   finally { formBusy(form, false); }
 });
 
-$("#scan-form")?.addEventListener("submit", async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const submit = $("button", form);
-  const resultNode = $("#scan-result");
-  submit.disabled = true;
-  try {
-    const result = await api("/api/scan", formData(form));
-    resultNode.className = "success";
-    resultNode.textContent = result.message;
-    const token = form.elements.token;
-    if (token.type !== "hidden") { token.value = ""; token.focus(); }
-    refreshSnapshot();
-  } catch (error) { resultNode.className = "error"; resultNode.textContent = error.message; }
-  finally { submit.disabled = false; }
-});
-
 let previewTimer;
 let previewRequest = 0;
 const payrollForm = $("#payroll-form");
@@ -461,13 +445,13 @@ on("submit", "#rates-form", async (event, form) => {
   event.preventDefault();
   if (!formBusy(form, true)) return;
   try {
-    const rates = JSON.parse($("#rates-json").value);
+    const rates = window.WorkForceRates.read(form);
     if (!await confirmAction("Save these effective payroll rates and company rules? Saved payslip snapshots will be retained.", "Update payroll configuration")) return;
     const values = formData(form);
     const policy = Object.fromEntries(["workdays_per_month", "hours_per_day", "ordinary_ot_multiplier", "deduct_lateness", "deduct_undertime", "deduct_absences", "deduct_unpaid_leave", "late_deduction_mode", "attendance_deduction_basis"].map(key => [key, values[key]]));
     const result = await api("/api/settings/rates", { rates, policy, effective_from: values.effective_from, reason: $("#rates-reason").value }); form.removeAttribute("data-live-dirty"); toast(result.message); await refreshSnapshot();
   } catch (error) {
-    const message = error instanceof SyntaxError ? "Check the JSON syntax before saving." : error.message;
+    const message = error.message;
     formFeedback(form, message); toast(message, true);
   } finally { formBusy(form, false); }
 });

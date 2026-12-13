@@ -1,6 +1,6 @@
 # WorkForce HRMS
 
-A local Flask application with the approved SmartHR-inspired orange-and-white interface. It uses server-rendered Jinja pages, Flask-WTF forms, SQLAlchemy models, and MySQL for the main application. The application runs locally; no hosting deployment has been created.
+A Flask application with the approved SmartHR-inspired orange-and-white interface. It uses server-rendered Jinja pages, Flask-WTF forms, SQLAlchemy models, and MySQL for the main application. The live installation is [WorkForce HRMS](https://workforce-hrms-etr.vercel.app), hosted on Vercel with TiDB and private Vercel Blob photos. XAMPP remains available for local development. See docs/VERCEL.md.
 
 ## Run WorkForce
 
@@ -68,14 +68,34 @@ The live connection to XAMPP MariaDB 10.4.32 on port 3307 has been verified. Sch
 
 1. Sign in as Super Admin and explore the command center, directory, reports, audit trail, and settings.
 2. Add an employee with a shift and initial portal password. Upload a profile photo by clicking the employee avatar. Edit and deactivate records using the row controls.
-3. Open Attendance, choose **Phone attendance QR**, select the employee, and generate their QR. Scan it with the phone's normal camera to open the ID and Time In / Time Out controls. Employee directory rows also provide the same QR. The **USB scanner** option remains available for a USB scanner or pasted QR content.
+3. Open Attendance, choose **Phone attendance QR**, select the employee, and generate their QR. Scan it with the phone's normal camera to open the ID and Time In / Time Out controls. Employee directory rows also provide the same QR. The **Camera / USB scanner** option supports a built-in camera, external webcam, USB QR scanner or pasted QR content.
 4. An employee can clock in from two hours before the assigned shift. Late arrivals remain allowed, including after the nominal shift end for the resolved shift. The server records the arrival as Present and independently checks punctuality against the shift's configurable grace period. Too-early arrivals, non-working days, approved leave, and finalized payroll remain protected. HR can use **Shift Scheduling > Assign shift** for the actual work date and hours; a dated assignment preserves the default shift for other days. Time Out requires an existing Time In, the cooldown, and a fresh QR. QR codes expire after five minutes by default. Each QR is valid for one attendance action. Replayed, revoked, expired, and invalid codes are rejected and logged.
 5. Generate a fresh QR after at least the default 60-second cooldown to record Time Out. A third scan for a completed shift is rejected. Use a suitable current shift and check existing attendance before recording a scan.
-6. Test an overnight shift. Its Time Out belongs to the original shift date. Open shifts older than 24 hours require HR correction.
+6. Test an overnight shift. Its Time Out belongs to the original shift date, even after a rotation or weekday edit. A 01:00 shift can receive its early Time In from 23:00 on the previous calendar date. Open shifts older than 24 hours, multiple open shifts and invalid saved timestamps require HR correction.
 7. Sign in as Employee, generate your own QR in My Workspace, view your records, request leave, and download your own finalized payslips. A valid signed attendance QR opens the phone card without HR sign-in and permits only that employee's Time In or Time Out. It provides no account access or access to other employees' private records. The general USB scanner API remains HR-only.
 8. Sign in as HR Admin and approve/reject leave, assign rotating schedules using non-overlapping date ranges, and enter a justified attendance correction. The original correction values remain in the audit trail, and original scan logs remain intact.
 9. Open Payroll Simulator, adjust inputs, and review the server-calculated preview. Save a draft or finalize it. Finalized payroll blocks overlapping payrolls and attendance changes. A Super Admin can reopen it with a written reason, then HR can recalculate and finalize.
 10. Export employee, leave, attendance, and payroll reports as CSV or PDF. CSV files can be opened in Excel.
+
+The scanner chooses Time In or Time Out from the saved attendance session and
+assigned shift. An open session takes priority over the current calendar date.
+After completion, scans remain blocked until the next eligible shift window.
+Dashboard and attendance history include actual scans around midnight and show
+the assigned shift date beside the actual Time In / Time Out dates. DTR and
+payroll continue using the originating shift date and saved late seconds.
+
+Signed-in employees can use **Refresh attendance QR** on their phone card or
+expired-code page; HR can refresh employee codes within existing permissions.
+Renewal creates an expiring, single-use token and revokes the older code. Public
+expired links cannot renew themselves. Verification and renewal do not record
+attendance until a valid attendance POST is confirmed. HR overrides and
+correction requests remain alternatives for missed scans.
+
+`SCAN_COOLDOWN_SECONDS` (default `60`) and `QR_EXPIRY_SECONDS` (default `300`)
+must be positive whole seconds. Set them in local `.env` or the Vercel project's
+Production environment settings, then restart or redeploy. Server timestamps
+are captured once after scan locks, stored as UTC, and displayed through the
+`Asia/Manila` IANA timezone; `tzdata` supports Windows installations.
 
 All authenticated modules use Server-Sent Events (SSE): dashboard, employees, attendance, schedules, leave, payroll, reports, scan history, employee workspace, audit trail, settings, profile, and notifications. A successful SQLAlchemy commit wakes connected browsers immediately. Read-only requests and rolled-back changes do not broadcast. Each browser fetches its current authorized view, preserving URL filters, text/caret position, report dates, open dialogs, unsaved forms, and generated QR codes. New rows retain their edit/approve/upload controls without reloading the page.
 
@@ -85,7 +105,7 @@ Live updates also synchronize the header date, profile identity, notification st
 
 Unchanged authorized views return HTTP 304 with a renewed CSRF token instead of retransmitting their HTML and photos. Roster shift/default-history lookups and annual leave ledgers are batched, and non-dashboard live views no longer rebuild the entire dashboard. Isolated checks with both 125 and 525 employees used the same SELECT counts: profile 7, dashboard 15, attendance 12, schedules 12, and leave 9. A full year of shift resolution uses two batch queries after loading the employee's baseline shift. Leave submission also resolves its date range in batches. These are query-count checks, not a concurrent-user capacity guarantee.
 
-The local launcher runs one threaded Flask process. The commit broker is process-local; a future multi-worker hosting setup needs a shared broker such as Redis. No hosting deployment has been created.
+The local launcher runs one threaded Flask process. The local commit broker is process-local. Vercel uses short authorized live-view requests every two seconds so instances read the same committed database records.
 
 ### Automatic late detection
 
@@ -112,9 +132,18 @@ There is no fixed lateness fine or rounding of time up to penalty blocks. Propos
 
 If Windows asks for Python network access, allow it on your trusted **Private** network. Guest Wi-Fi or client isolation can prevent the phone from reaching the computer. Check that the phone can open the LAN address printed in the terminal. If the computer has multiple network adapters, run `run.py --lan-ip YOUR-WIFI-IP`; `--port 5001` is also supported. Restart and generate new QR links after changing networks. The QR panel shows its phone address. An old QR containing `127.0.0.1` cannot work on a phone: refresh the computer's page and generate a fresh QR. The API now rejects loopback, unspecified, and link-local QR addresses before creating a code or revoking an existing one.
 
-Equivalent command: `.\.venv\Scripts\python.exe run.py` (`--lan` remains supported). For a manually managed Flask server, configure `QR_BASE_URL` to the computer's reachable LAN URL and bind Flask to `0.0.0.0`. When `QR_BASE_URL` is blank, a request through the LAN URL can use that request address; a request through localhost is rejected. An embedded webcam decoder is unnecessary for this flow: the phone camera opens the signed attendance link.
+Equivalent command: `.\.venv\Scripts\python.exe run.py` (`--lan` remains supported). For a manually managed Flask server, configure `QR_BASE_URL` to the computer's reachable LAN URL and bind Flask to `0.0.0.0`. When `QR_BASE_URL` is blank, a request through the LAN URL can use that request address; a request through localhost is rejected. In this phone workflow, the phone camera opens the signed attendance link.
 
 Phone Time In, Time Out, server timestamps, and visibility in the HR roster have been verified against XAMPP MySQL using temporary records in an outer transaction. All test changes were rolled back. A physical phone scan and Wi-Fi/firewall reachability still need confirmation on your devices.
+
+### Laptop camera and external webcam attendance
+
+1. Connect the USB webcam before the presentation, or use the laptop's built-in camera. Start WorkForce and open `http://localhost:5000` or `http://127.0.0.1:5000` on the scanning computer.
+2. Sign in as HR Admin or Super Admin. Open **Attendance > Camera / USB scanner**, click **Start camera**, and allow camera access. Choose the external webcam from **Camera** if the browser starts with the built-in camera.
+3. Generate a fresh employee attendance QR and show it to the webcam, for example on the employee's phone. A recognized valid QR records attendance automatically and displays the employee receipt. The first valid scan records Time In; a fresh QR records Time Out after the existing cooldown. Remove each QR from view before presenting the next one.
+4. **Stop camera** or close the scanner when finished. A USB QR scanner or pasted QR link can still use the text field and **Record attendance** button.
+
+Camera access needs localhost or HTTPS and browser/Windows camera permission. A plain HTTP Wi-Fi IP address can still serve the phone attendance workflow but generally cannot open a browser webcam. If a camera is unavailable, check Windows camera privacy permissions, close other apps using it, reconnect the webcam, and choose it again. Frames are decoded on this computer; WorkForce does not record or upload camera video. Existing signed-token expiry, single-use protection, server timestamps, role restrictions, shift/late rules and payroll locks apply to every scanner method. Ordinary employee-number barcodes are not attendance credentials. Confirm the physical webcam, lighting and QR readability on the presentation laptop before presenting.
 
 ## Workspace interface
 
@@ -168,7 +197,7 @@ To reuse Rusty's existing record, explicitly pass `--existing-rusty EMPLOYEE_NUM
 - Lateness and undertime deductions each require an enabled effective company policy, a recorded HR-reviewed policy basis and HR's explicit attendance-deduction selection; both policies default to off. Recorded seconds remain visible even when no deduction is authorized. Scheduled absences and approved unpaid leave deductions also follow the effective policy and default to off. HR reviews these counts and explicitly confirms the DTR before finalizing. Holidays, rest-day premiums, night differentials, thirteenth-month pay, and annual tax reconciliation still require HR-entered adjustments or additional company policy logic. A configurable holiday calendar and leave accrual policy are not included.
 - HR must verify that non-taxable earnings qualify. The app tracks a simplified PHP 90,000 annual benefits exemption against finalized payrolls. It does not classify every statutory exemption or de minimis benefit automatically.
 - Paid leave uses the employee's stored annual allowance, counting scheduled workdays. Pending requests reserve balance. Configure these starting policies to match the employer's applicable leave rules.
-- Account and employee photo references stay in MySQL; normalized image files use configurable private filesystem or S3-compatible media storage. Live cloud-provider and deployment validation remain future work.
+- Account and employee photo references stay in MySQL; normalized image files use configurable private filesystem, S3-compatible storage or private Vercel Blob. The live installation uses verified TLS, a database account restricted to application records, and persistent private Blob storage.
 
 Official references:
 
@@ -202,6 +231,25 @@ Changing an existing employee's **Default shift** requires a **future effective 
 
 **QR Scan History** and **Audit Trail** search the full history on the server, support Philippine-date ranges, and paginate 25 rows at a time. Scan history also supports an exact outcome filter. Search is applied before pagination. Work requests and schedule assignments also have pagination.
 
+## Reports, payroll settings and workflow improvements
+
+**Reports & Analytics** shares date, department and employee search filters between its paginated preview and CSV/PDF exports. Search supports employee name, ID, email and position; `%` and `_` are treated literally. The attendance trend shows Present and its Late subset without adding Late twice. Exact counts are available below the chart, and recorded lateness is separate from deductions. The selected period is limited to 366 days. Leave and payroll include full saved records overlapping the range; finalized net payroll is separate from drafts. Employee Directory reflects current profiles. Reports remain restricted to HR and Super Admin, and use the existing live updates.
+
+**Super Admin Settings** now uses labeled peso and percentage fields for contributions and both withholding tables. Saved configurations display readable rates and company rules. Existing formulas, rates, effective dates, HR policy authorization and finalized snapshots remain unchanged. Validation rejects empty fields, invalid brackets and percentages over 100%, including direct API requests.
+
+**Work requests and record validation:** a cancelled overtime request can be submitted again for the same completed shift. Its previous details remain in audit, while approval, recorded-OT limits and finalized-payroll locks still apply. New dated shifts start today or later and cannot precede the hire date. Inactive employees cannot receive new assignments or submit leave; leave approval rechecks employment status and hire date. Integer inputs reject fractional values rather than silently truncating them. Notifications fetch only their active recipients.
+
+**Shared UI** includes clearer wide-table scroll guidance, improved narrow-screen forms/dialogs, keyboard page search, independent password visibility controls and notification focus handling. These enhancements apply across the role workspaces and retain the orange-and-white theme.
+
+For an existing installation, back up before upgrading:
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app backup-db
+.\.venv\Scripts\python.exe -m flask --app app db upgrade
+```
+
+Migration `a27cb69da561` widens audit identities to preserve valid long email addresses during sign-in and account administration. It retains existing rows and refuses a downgrade that would truncate audit history. Restart the running Flask server after updating source files.
+
 ## Local backup and recovery
 
 Run this in the project terminal while MySQL is available:
@@ -229,10 +277,11 @@ For an older backup, use `db upgrade BACKUP_REVISION` to create its matching sch
 node --check app/static/app.js
 node --check app/static/phone.js
 node --check app/static/live.js
+node --check app/static/camera-scanner.js
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-The integration tests exercise the real Flask request lifecycle with CSRF protection enabled, using isolated SQLite databases. Shared fixtures use a fixed clock, with separate checks for month ends, leap years, shift boundaries, and year rollover. They cover protected screens, ownership, QR safeguards, leave, exact lateness, HR corrections (including clearing old checkout totals), cutoff validation/proration, default-shift history, reviewed deduction basis, grace treatment, excessive-delay safeguards, payroll snapshots/locks, reports, and commit-driven live updates. The current run passed 139 backend tests (including the optional two-session HTTP transport check) and 29 Node DOM tests. UI checks include effective-date fields, cutoff date selection, draft/QR preservation, employee multipart uploads, photo previews/removal, reconnects, late receipts, and visible zero counts. Employee media checks cover supported formats, invalid files/size, ownership, storage failure rollback, legacy conversion, private ID fields, idempotent seed adoption, preserved financial snapshots and media backup recovery. A disposable MySQL database also verified migration, backup/restore with actual media, unchanged QR validity after photo changes, late Time In/Time Out, duplicate rejection, payroll policy defaults and protected pages. The S3 adapter is checked with a mocked client; live cloud storage and the updated responsive layout still need team acceptance testing. Earlier desktop and 400-pixel checks covered Late Employees, Employee workspace, DTR and request layouts. Disposable XAMPP databases verified nonempty-schema migration/downgrade/upgrade, preserved identities/payroll snapshots, late/duplicate scans, HR recalculation, one-day preview proration/finalization rejection, dated default-shift resolution, and recorded-versus-deductible seconds saved with their monetary amount and PDF payslip. Larger concurrent MySQL load, physical scanner/phone, and team acceptance checks remain for your devices. Fresh-clone setup checks also verified all three real role logins, initial shifts and employee links, cancelled/invalid password handling, transactional rollback and repeated setup without account resets. The same initial setup and login workflow passed against a disposable empty XAMPP MySQL database. All page routes were checked through Flask's HTTP test client.
+The integration tests exercise the real Flask request lifecycle with CSRF protection enabled, using isolated SQLite databases. Shared fixtures use a fixed clock, with separate checks for month ends, leap years, shift boundaries, and year rollover. They cover protected screens, ownership, QR safeguards, leave, exact lateness, HR corrections (including clearing old checkout totals), cutoff validation/proration, default-shift history, reviewed deduction basis, grace treatment, excessive-delay safeguards, payroll snapshots/locks, reports, and commit-driven live updates. The current run passed 202 backend tests (including the optional two-session HTTP transport check) and 57 Node tests. Camera coverage includes actual upright/sideways QR decoding, explicit permission, device selection/hotplug, track cleanup, single-flight scans, safe receipts, HR-only assets and unchanged phone privacy; physical webcam acceptance remains for the team. UI checks include effective-date fields, cutoff date selection, draft/QR preservation, employee multipart uploads, photo previews/removal, reconnects, late receipts, and visible zero counts. Employee media checks cover supported formats, invalid files/size, ownership, storage failure rollback, legacy conversion, private ID fields, idempotent seed adoption, preserved financial snapshots and media backup recovery. A disposable MySQL database also verified migration, backup/restore with actual media, unchanged QR validity after photo changes, late Time In/Time Out, duplicate rejection, payroll policy defaults and protected pages. The S3 adapter is checked with a mocked client. Private Vercel Blob round trips, transfer of 238 records and two photos into TiDB, all three production role logins, phone QR views, and cross-session live refresh passed. A fresh browser visual check and physical-device acceptance testing remain for the team. Earlier desktop and 400-pixel checks covered Late Employees, Employee workspace, DTR and request layouts. Disposable XAMPP databases verified nonempty-schema migration/downgrade/upgrade, preserved identities/payroll snapshots, late/duplicate scans, HR recalculation, one-day preview proration/finalization rejection, dated default-shift resolution, and recorded-versus-deductible seconds saved with their monetary amount and PDF payslip. Larger concurrent MySQL load, physical scanner/phone, and team acceptance checks remain for your devices. Fresh-clone setup checks also verified all three real role logins, initial shifts and employee links, cancelled/invalid password handling, transactional rollback and repeated setup without account resets. The same initial setup and login workflow passed against a disposable empty XAMPP MySQL database. All page routes were checked through Flask's HTTP test client.
 
 Optional UI tests (Node 26 on this development computer; Node is unnecessary to run the HRMS):
 
@@ -267,6 +316,6 @@ START_PHONE.bat    Same-Wi-Fi phone attendance launcher
 run.py             Local development entry point
 ```
 
-See `docs/LESSON_MAPPING.md` for how the implementation applies Lesson 7 and Lesson 8. The `api/` entry point and `vercel.json` are preparation only. No hosting resource, public URL, deployment, or external database has been created.
+See `docs/LESSON_MAPPING.md` for how the implementation applies Lesson 7 and Lesson 8. The `api/` entry point, Python runtime, persistent private photo adapter and `vercel.json` are configured for Vercel. The published WorkForce project uses an online TiDB database and private Blob photos in Singapore. Local and online databases are separate installations; new local changes do not synchronize automatically. Deployment configuration and checks are in [docs/VERCEL.md](docs/VERCEL.md).
 
 To prepare a source-only ZIP for your group, run `.\.venv\Scripts\python.exe scripts/package.py`. The `dist/WorkForce_HRMS.zip` archive includes setup instructions and excludes `.env`, databases, runtime files, and the virtual environment. Each group member can extract it, configure their own MySQL connection, and start the application.

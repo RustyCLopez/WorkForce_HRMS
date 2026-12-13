@@ -11,9 +11,9 @@ const initial = `<form id="filters"><input id="query" name="q" value=""><button>
   <div id="personal-qr" data-live-preserve><strong id="active-qr">Keep this generated QR</strong></div>
   <table><tbody id="records"><tr><td>Initial record</td></tr></tbody></table>`;
 
-function setup(t, { role = "super_admin", streaming = true, mobile = false } = {}) {
+function setup(t, { role = "super_admin", streaming = true, mobile = false, transport = "sse" } = {}) {
   const dom = new JSDOM(`<!doctype html><head><meta name="csrf-token" content="initial-csrf"></head>
-    <body data-authenticated="true" data-page="employees" data-role="${role}">
+    <body data-authenticated="true" data-page="employees" data-role="${role}" data-realtime-transport="${transport}">
     <aside id="sidebar"><button id="menu-close">Close navigation</button><nav><a class="nav-item" href="/profile"><span>My Profile</span></a><a class="nav-item" href="/attendance"><span>${role === "employee" ? "My Attendance" : "Attendance"}</span></a>${role === "super_admin" ? '<a class="nav-item" href="/settings"><span>Settings</span></a>' : ''}</nav></aside>
     <button id="menu-toggle" aria-expanded="false">Menu</button><button id="nav-backdrop" hidden></button>
     <button data-open="workspace-search-dialog">Find a page</button><dialog id="workspace-search-dialog"><h2>Go to a page</h2><input id="workspace-search-input"><nav id="workspace-search-results"></nav><p id="workspace-search-empty" hidden>No pages</p></dialog>
@@ -540,14 +540,23 @@ test("password visibility is explicit and returns to hidden when a dialog is reo
   window.document.dispatchEvent(new window.CustomEvent("workforce:updated"));
   const toggle = dialog.querySelector("[data-password-toggle]");
   assert.equal(toggle.type, "button");
-  toggle.click();
+  assert.equal(toggle.textContent, "");
+  assert.equal(toggle.getAttribute("aria-label"), "Show password");
+  assert.equal(toggle.getAttribute("aria-controls"), password.id);
+  assert.equal(toggle.querySelectorAll('svg[aria-hidden="true"]').length, 2);
+  toggle.querySelector("svg").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
   assert.equal(password.type, "text");
   assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.equal(toggle.getAttribute("aria-label"), "Hide password");
   const opener = window.document.createElement("button");
   opener.dataset.open = "employee-dialog"; window.document.body.append(opener); opener.click();
   assert.equal(password.type, "password");
   assert.equal(password.value, "SyntheticTestPassword");
   assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(toggle.getAttribute("aria-label"), "Show password");
+  assert.equal(toggle.title, "Show password");
+  assert.equal(toggle.querySelectorAll("svg").length, 2);
+  assert.equal(toggle.textContent, "");
 });
 
 test("payroll reopening uses an in-app reason dialog and submits the written reason", async t => {
@@ -684,4 +693,17 @@ test("employee photo picker rejects unsupported images and retains current previ
   await window.WorkForceLive.refresh();
   assert.equal(picker.querySelector("[data-photo-preview]").getAttribute("src"), "/media/current.jpg");
   assert.equal(form.elements.name.value, "Unsaved employee draft");
+});
+
+
+test("serverless views refresh from the shared database without opening long-lived streams", async t => {
+  const { window, state, requests, FakeEventSource } = setup(t, { transport: "poll" });
+  await window.WorkForceLive.refresh();
+  const before = requests.filter(request => request.url.startsWith("/api/live-view")).length;
+  state.html = initial.replace("Initial record", "Attendance from another serverless worker");
+  await delay(2150);
+  assert.equal(FakeEventSource.instances.length, 0);
+  assert.match(window.document.getElementById("records").textContent, /another serverless worker/);
+  assert.ok(requests.filter(request => request.url.startsWith("/api/live-view")).length > before);
+  assert.doesNotMatch(window.document.getElementById("live-label").textContent, /reconnecting/);
 });

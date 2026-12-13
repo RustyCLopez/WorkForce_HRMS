@@ -1,5 +1,6 @@
 import os
 import secrets
+import tempfile
 from datetime import timedelta
 from pathlib import Path
 
@@ -23,7 +24,9 @@ csrf = CSRFProtect()
 
 def create_app(test_config=None):
     load_dotenv()
-    app = Flask(__name__, instance_relative_config=True)
+    serverless = os.getenv("VERCEL") == "1"
+    paths = {"instance_path": str(Path(tempfile.gettempdir()) / "workforce-hrms")} if serverless else {}
+    app = Flask(__name__, instance_relative_config=True, **paths)
     secret = os.getenv("SECRET_KEY")
     if not secret and not test_config:
         raise RuntimeError("Set a strong SECRET_KEY and your MySQL DATABASE_URL in .env before starting WorkForce.")
@@ -34,7 +37,7 @@ def create_app(test_config=None):
         SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true",
+        SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true" if serverless else "false").lower() == "true",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         MAX_CONTENT_LENGTH=4 * 1024 * 1024 + 64 * 1024,
         MEDIA_STORAGE_BACKEND=os.getenv("MEDIA_STORAGE_BACKEND", "filesystem"),
@@ -43,19 +46,31 @@ def create_app(test_config=None):
         MEDIA_S3_ENDPOINT_URL=os.getenv("MEDIA_S3_ENDPOINT_URL", ""),
         MEDIA_S3_REGION=os.getenv("MEDIA_S3_REGION", ""),
         MEDIA_S3_PREFIX=os.getenv("MEDIA_S3_PREFIX", "workforce/photos"),
+        BLOB_READ_WRITE_TOKEN=os.getenv("BLOB_READ_WRITE_TOKEN", ""),
+        BLOB_STORE_ID=os.getenv("BLOB_STORE_ID", ""),
+        MEDIA_BLOB_PREFIX=os.getenv("MEDIA_BLOB_PREFIX", "workforce/photos"),
+        DATABASE_REQUIRE_TLS=serverless or os.getenv("DATABASE_REQUIRE_TLS", "false").lower() == "true",
+        DATABASE_SSL_CA_PEM=os.getenv("DATABASE_SSL_CA_PEM", ""),
         QR_EXPIRY_SECONDS=int(os.getenv("QR_EXPIRY_SECONDS", "300")),
         SCAN_COOLDOWN_SECONDS=int(os.getenv("SCAN_COOLDOWN_SECONDS", "60")),
         QR_BASE_URL=os.getenv("QR_BASE_URL", ""),
         REALTIME_HEARTBEAT_SECONDS=3,
         REALTIME_STREAM_SECONDS=30,
+        REALTIME_TRANSPORT="poll" if serverless else "sse",
     )
     if test_config:
         app.config.update(test_config)
+    for name in ("QR_EXPIRY_SECONDS", "SCAN_COOLDOWN_SECONDS"):
+        if not isinstance(app.config[name], int) or isinstance(app.config[name], bool) or app.config[name] < 1:
+            raise RuntimeError(f"{name} must be a positive number of seconds.")
     if not app.testing:
         if not (app.config["SQLALCHEMY_DATABASE_URI"] or "").startswith("mysql+pymysql://"):
             raise RuntimeError("Configure a MySQL DATABASE_URL in .env before starting WorkForce.")
         if secret == "replace-with-a-long-random-secret" or len(secret or "") < 32:
             raise RuntimeError("SECRET_KEY must be a random value of at least 32 characters.")
+        if serverless:
+            from .deployment import validate_serverless
+            validate_serverless(app.config)
     if (app.config["SQLALCHEMY_DATABASE_URI"] or "").startswith("mysql+pymysql://"):
         engine_options = dict(app.config["SQLALCHEMY_ENGINE_OPTIONS"])
         engine_options.setdefault("pool_recycle", 1800)
@@ -67,6 +82,12 @@ def create_app(test_config=None):
         connection_options.setdefault("connect_timeout", 5)
         connection_options.setdefault("read_timeout", 10)
         connection_options.setdefault("write_timeout", 10)
+        if app.config["DATABASE_REQUIRE_TLS"]:
+            from .deployment import mysql_tls_context
+            connection_options["ssl"] = mysql_tls_context(app.config["DATABASE_SSL_CA_PEM"])
+        if serverless and not app.testing:
+            engine_options.setdefault("pool_size", 2)
+            engine_options.setdefault("max_overflow", 1)
         engine_options["connect_args"] = connection_options
         app.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
@@ -119,7 +140,7 @@ def create_app(test_config=None):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self'; font-src 'self'; "
+            "img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; "
             "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         )
         # Static assets must remain available even if a signed-in user's database
@@ -142,6 +163,8 @@ def create_app(test_config=None):
         code = arguments[0] if arguments and isinstance(arguments[0], int) else "unavailable"
         app.logger.warning("Database request failed: %s (code %s)", type(error).__name__, code)
         message = "WorkForce cannot connect to the database right now. Start MySQL in XAMPP, then try again."
+        if app.config["DATABASE_REQUIRE_TLS"]:
+            message = "WorkForce cannot connect to the online database right now. Please try again shortly."
         if request.path.startswith("/api/"):
             response = jsonify(error=message, retryable=True)
         else:

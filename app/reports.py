@@ -68,7 +68,7 @@ def payslip_pdf(payroll):
     return pdf_document("WorkForce Payslip", blocks)
 
 
-def report_pdf(kind, headers, rows):
+def report_pdf(kind, headers, rows, scope=None):
     styles = getSampleStyleSheet()
     cell_style = ParagraphStyle("Cell", parent=styles["Normal"], fontSize=8, leading=11)
     data = [[Paragraph(escape(str(cell)), cell_style) for cell in headers]]
@@ -80,5 +80,8 @@ def report_pdf(kind, headers, rows):
         ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#fafafa")]),
         ("LINEBELOW", (0, 0), (-1, 0), 0.7, ORANGE)]))
-    return pdf_document("WorkForce " + kind.title() + " Report", [Paragraph("WorkForce " + kind.title() + " Report", styles["Title"]),
-        Paragraph(f"{len(rows)} record(s)", styles["Normal"]), Spacer(1, 6 * mm), table], wide=True)
+    blocks = [Paragraph("WorkForce " + kind.title() + " Report", styles["Title"]),
+              Paragraph(f"{len(rows)} record(s)", styles["Normal"])]
+    if scope:
+        blocks.append(Paragraph(escape(scope), styles["Normal"]))
+    return pdf_document("WorkForce " + kind.title() + " Report", blocks + [Spacer(1, 6 * mm), table], wide=True)

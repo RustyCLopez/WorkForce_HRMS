@@ -196,7 +196,7 @@ class AuditLog(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     actor_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     action = db.Column(db.String(80), nullable=False)
-    entity = db.Column(db.String(80), nullable=False)
+    entity = db.Column(db.String(255), nullable=False)
     before = db.Column(db.JSON)
     after = db.Column(db.JSON)
     reason = db.Column(db.Text)

@@ -2,7 +2,6 @@ import base64
 import csv
 import io
 import ipaddress
-import json
 import re
 import socket
 from collections import Counter
@@ -61,6 +60,10 @@ def text_value(data, field, minimum=1, maximum=160):
 
 
 def integer(value, label, minimum=1, maximum=10000000):
+    if isinstance(value, bool) or not (
+        isinstance(value, int) or isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip())
+    ):
+        abort(400, f"Enter a valid {label} as a whole number.")
     try:
         result = int(value)
     except (ValueError, TypeError):
@@ -152,18 +155,25 @@ def pending_counts():
     return {"pending": row[0], "pending_requests": row[1]}
 
 
+def attendance_date_filter(day):
+    """Include adjacent shift dates when their actual scans fall on this date."""
+    midnight = to_utc(datetime.combine(day, datetime.min.time()))
+    tomorrow = midnight + timedelta(days=1)
+    scans = [Attendance.time_in.between(midnight, tomorrow - timedelta(seconds=1)),
+             Attendance.time_out.between(midnight, tomorrow - timedelta(seconds=1))]
+    if day == local_date():
+        scans.append(and_(Attendance.time_out.is_(None), Attendance.time_in >= utcnow() - timedelta(hours=24),
+                          Attendance.time_in < tomorrow))
+    return or_(Attendance.shift_date == day, and_(
+        Attendance.shift_date.in_((day - timedelta(days=1), day + timedelta(days=1))), or_(*scans)))
+
+
 def dashboard_data():
     employees = db.session.scalars(employee_query()).all()
     active = [e for e in employees if e.status == "Active"]
     day = local_date()
     prime_shift_cache(active, day, day)
-    midnight = to_utc(datetime.combine(day, datetime.min.time()))
-    tomorrow = midnight + timedelta(days=1)
-    records = db.session.scalars(owned_query(Attendance).where(or_(Attendance.shift_date == day,
-        and_(Attendance.shift_date == day - timedelta(days=1), or_(
-            Attendance.time_in.between(midnight, tomorrow - timedelta(seconds=1)),
-            Attendance.time_out.between(midnight, tomorrow - timedelta(seconds=1)),
-            and_(Attendance.time_out.is_(None), Attendance.time_in >= utcnow() - timedelta(hours=24))))))).all()
+    records = db.session.scalars(owned_query(Attendance).where(attendance_date_filter(day))).all()
     leaves = db.session.scalars(owned_query(LeaveRequest).where(LeaveRequest.status == "Approved",
         LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day)).all()
     absent = 0
@@ -195,7 +205,7 @@ def dashboard_data():
 def attendance_context(day, q="", status=""):
     employees = db.session.scalars(employee_query()).all()
     prime_shift_cache(employees, day, day)
-    records = db.session.scalars(owned_query(Attendance).where(Attendance.shift_date == day).order_by(Attendance.time_in.desc())).all()
+    records = db.session.scalars(owned_query(Attendance).where(attendance_date_filter(day)).order_by(Attendance.time_in.desc())).all()
     recorded = {r.employee_id for r in records}
     leave_ids = set(db.session.scalars(select(LeaveRequest.employee_id).where(LeaveRequest.status == "Approved",
         LeaveRequest.starts_on <= day, LeaveRequest.ends_on >= day)).all())
@@ -290,10 +300,11 @@ def module_context(page):
             ledger = leave_ledger(employee, local_date().year)
             context["leave_balance"], context["leave_reserved"] = ledger["available"], ledger["reserved"]
     elif page == "reports":
-        context.update(dashboard_data())
+        from .reporting import reports_context
+        context.update(reports_context())
     elif page == "settings":
         context["users"] = db.session.scalars(select(User).order_by(User.name)).all()
-        context["rates_json"] = json.dumps(payroll_rates(), indent=2)
+        context["rates"] = payroll_rates()
     from .workflows import workflow_context
     context.update(workflow_context(page, employees))
     return context
@@ -561,10 +572,22 @@ def qr_issue(employee_id):
     image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=6, border=4)
     output = io.BytesIO()
     image.save(output)
+    online = parsed.scheme == "https" and (address is None or address.is_global)
+    phone_hint = ("Scan with your phone camera to open your ID and Time In / Time Out. Keep your phone connected to the internet."
+                  if online else "Connect to the same Wi-Fi, then scan with your phone camera to open your ID and Time In / Time Out.")
     return jsonify(token=token, url=url, image="data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode(),
                    expires_in=current_app.config["QR_EXPIRY_SECONDS"], expires_at=expiry.isoformat() + "Z",
                    phone_ready=True,
-                   phone_hint="Connect to the same Wi-Fi, then scan with your phone camera to open your ID and Time In / Time Out.")
+                   phone_hint=phone_hint)
+
+
+@web.post("/attendance/qr/<int:employee_id>/refresh")
+@login_required
+def refresh_attendance_qr(employee_id):
+    # Reuse the same ownership, URL validation, expiry and revocation rules as
+    # workspace QR issuance. Possession of an expired public link cannot renew it.
+    issued = qr_issue(employee_id)
+    return redirect(issued.get_json()["url"])
 
 
 @web.post("/api/scan")
@@ -574,7 +597,7 @@ def scan():
     token = text_value(data, "token", maximum=2000)
     if "/verify/" in token:
         token = unquote(urlparse(token).path.split("/verify/", 1)[-1])
-    result = record_scan(token)
+    result = record_scan(token, include_receipt=True)
     return jsonify(result), 200 if result["success"] else 422
 
 
@@ -582,10 +605,13 @@ def scan():
 def verify_qr(token):
     employee, qr, outcome, detail, receipt = phone_qr_context(token)
     visible = not outcome or receipt
+    refresh_employee = employee if employee and qr and employee.status == "Active" and current_user.is_authenticated and (
+        current_user.is_hr or employee.user_id == current_user.id) else None
     state = phone_attendance_state(employee, qr_ready=not outcome,
         message="Attendance saved. Scan a fresh QR from the system for your next action." if receipt else None) if visible else None
     return render_template("digital_id.html", title="Employee ID & Attendance", employee=employee if visible else None,
-        token=token, outcome=outcome, detail=detail, attendance_qr=True, attendance_state=state), 200 if visible else 410
+        token=token, outcome=outcome, detail=detail, attendance_qr=True, attendance_state=state,
+        qr_refresh_employee=refresh_employee), 200 if visible else 410
 
 
 def phone_qr_context(token, receipt=None):
@@ -708,10 +734,16 @@ def assign_schedule():
     data = payload()
     employee = db.get_or_404(Employee, integer(data.get("employee_id"), "employee"))
     db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    if employee.status != "Active":
+        abort(409, "Only active employees can receive a shift assignment.")
     shift = db.get_or_404(Shift, integer(data.get("shift_id"), "shift"))
     start, end = read_date(data.get("starts_on")), read_date(data.get("ends_on"))
     if end < start or (end - start).days > 366:
         abort(400, "Use an assignment range of at most one year.")
+    if start < local_date():
+        abort(400, "New shift assignments must start today or later to preserve historical attendance.")
+    if start < employee.hired_on:
+        abort(400, "A shift assignment cannot start before the employee's hire date.")
     if db.session.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.shift_date.between(start, end))):
         abort(409, "This range already has attendance records. Start the new assignment after recorded shifts.")
     from .workflow_services import assert_unlocked
@@ -735,9 +767,13 @@ def request_leave():
     form = validate_form(LeaveForm, data)
     employee = accessible_employee(integer(data.get("employee_id"), "employee"))
     db.session.scalar(select(Employee).where(Employee.id == employee.id).with_for_update())
+    if employee.status != "Active":
+        abort(409, "Only active employees can request leave.")
     start, end = form.starts_on.data, form.ends_on.data
     if start < local_date() or end < start or (end - start).days > 365 or start.year != end.year:
         abort(400, "Choose a current or future leave period within one calendar year.")
+    if start < employee.hired_on:
+        abort(400, "Leave cannot start before the employee's hire date.")
     from .workflow_services import assert_unlocked
     assert_unlocked(employee.id, start, end)
     existing = db.session.scalar(select(LeaveRequest).where(LeaveRequest.employee_id == employee.id,
@@ -778,6 +814,8 @@ def leave_decision(leave_id):
     reason = text_value(data, "reason", 10, 1000)
     from .workflow_services import assert_unlocked
     assert_unlocked(leave.employee_id, leave.starts_on, leave.ends_on)
+    if decision == "Approved" and (leave.employee.status != "Active" or leave.starts_on < leave.employee.hired_on):
+        abort(409, "Approve leave only for an active employee and dates on or after their hire date.")
     if decision == "Approved" and db.session.scalar(select(Attendance).where(Attendance.employee_id == leave.employee_id, Attendance.shift_date.between(leave.starts_on, leave.ends_on))):
         abort(409, "Attendance exists during this leave period. Review the request before approving.")
     leave.status, leave.reviewed_by = decision, current_user.id
@@ -863,30 +901,19 @@ def payslip(payroll_id):
 
 
 def report_records(kind):
-    start = read_date(request.args.get("start", local_date().replace(day=1).isoformat()))
-    end = read_date(request.args.get("end", local_date().isoformat()))
-    if end < start or (end - start).days > 366:
-        abort(400, "Select a report range of up to one year.")
-    if kind == "employees":
-        rows = [[e.number, e.name, e.department, e.position, e.status, str(e.hired_on)] for e in db.session.scalars(select(Employee).order_by(Employee.name)).all()]
-        return ["Employee ID", "Name", "Department", "Position", "Status", "Hired"], rows
-    if kind == "attendance":
-        records = db.session.scalars(select(Attendance).where(Attendance.shift_date.between(start, end)).order_by(Attendance.shift_date.desc())).all()
-        return ["Employee", "Date", "Time In", "Time Out", "Status", "Presence", "Punctuality", "Late min", "Worked hours"], [[r.employee.name, str(r.shift_date), local_time(r.time_in, "%I:%M:%S %p"), local_time(r.time_out, "%I:%M:%S %p"), r.status, r.presence_status, r.punctuality_status, str(r.late_minutes), f"{r.worked_minutes / 60:.2f}"] for r in records]
-    if kind == "leave":
-        records = db.session.scalars(select(LeaveRequest).where(LeaveRequest.starts_on <= end, LeaveRequest.ends_on >= start)).all()
-        return ["Employee", "Type", "Start", "End", "Days", "Status"], [[r.employee.name, r.kind, str(r.starts_on), str(r.ends_on), r.days, r.status] for r in records]
-    if kind == "payroll":
-        records = db.session.scalars(select(Payroll).where(Payroll.starts_on <= end, Payroll.ends_on >= start)).all()
-        return ["Employee", "Start", "End", "Gross (PHP)", "Deductions (PHP)", "Net (PHP)", "Status"], [[r.employee.name, str(r.starts_on), str(r.ends_on), f"{r.figures['gross']:.2f}", f"{r.figures['total_deductions']:.2f}", f"{r.figures['net']:.2f}", r.status] for r in records]
-    abort(404)
+    from .reporting import report_rows
+    return report_rows(kind)
 
 
 @web.get("/reports/<kind>.<format>")
 @hr_required
 def export_report(kind, format):
+    if format not in {"csv", "pdf"}:
+        abort(404)
     headers, rows = report_records(kind)
-    audit("Report exported", kind, after={"format": format, "rows": len(rows)})
+    from .reporting import report_filters
+    filters = report_filters()
+    audit("Report exported", kind, after={"format": format, "rows": len(rows), **filters.arguments()})
     db.session.commit()
     if format == "csv":
         output = io.StringIO(newline="")
@@ -894,10 +921,15 @@ def export_report(kind, format):
         writer.writerow(headers)
         # Guard spreadsheet formula injection from user-entered fields.
         writer.writerows([["'" + str(cell) if str(cell).startswith(("=", "+", "-", "@", "\t", "\r")) else cell for cell in row] for row in rows])
-        return send_file(io.BytesIO(output.getvalue().encode("utf-8-sig")), mimetype="text/csv", as_attachment=True, download_name=f"WorkForce-{kind}.csv")
+        return send_file(io.BytesIO(output.getvalue().encode("utf-8-sig")), mimetype="text/csv", as_attachment=True, download_name=f"WorkForce-{kind}-{filters.start}-{filters.end}.csv")
     if format == "pdf":
         from .reports import report_pdf
-        return send_file(report_pdf(kind, headers, rows), mimetype="application/pdf", as_attachment=True, download_name=f"WorkForce-{kind}.pdf")
+        scope = f"Period: {filters.start} to {filters.end}. Department: {filters.department or 'All'}. Employee search: {filters.term or 'All'}."
+        if kind in {"leave", "payroll"}:
+            scope += " Includes full saved records overlapping this period."
+        if kind == "employees":
+            scope += " Current employee profiles."
+        return send_file(report_pdf(kind, headers, rows, scope=scope), mimetype="application/pdf", as_attachment=True, download_name=f"WorkForce-{kind}-{filters.start}-{filters.end}.pdf")
     abort(404)
 
 
@@ -924,7 +956,8 @@ def save_rates():
         for row in rows:
             if not isinstance(row, list) or len(row) != 3:
                 abort(400, "A tax row needs threshold, fixed tax, and rate.")
-            threshold, fixed, rate = [money(v, "tax bracket", maximum=10000000) for v in row]
+            threshold, fixed = [money(v, "tax bracket", maximum=10000000) for v in row[:2]]
+            rate = money(row[2], "tax bracket rate", maximum=1)
             if threshold <= previous or rate > 1:
                 abort(400, "Tax thresholds must increase and rates must be between 0 and 1.")
             previous = threshold

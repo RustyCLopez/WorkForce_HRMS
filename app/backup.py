@@ -3,12 +3,13 @@ import base64
 import gzip
 import hashlib
 import json
+import re
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
 
 import click
-from sqlalchemy import MetaData, func, inspect, select
+from sqlalchemy import JSON, MetaData, func, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import db
@@ -44,6 +45,54 @@ def reflected_schema(connection):
     signature = {table.name: [{"name": c.name, "type": str(c.type), "nullable": c.nullable,
                                "primary_key": c.primary_key} for c in table.columns] for table in tables}
     return tables, signature
+
+
+def logical_json_column(table_name, column_name):
+    table = db.metadata.tables.get(table_name)
+    return table is not None and column_name in table.c and isinstance(table.c[column_name].type, JSON)
+
+
+def comparable_schema(signature):
+    """Compare logical columns across MariaDB JSON aliases and native MySQL JSON.
+
+    Lengths, nullability, primary keys, column order and migration revision still
+    have to match. Only inherited text collations and known JSON storage aliases
+    differ when moving the same migrated application from XAMPP to TiDB.
+    """
+    if not isinstance(signature, dict):
+        return None
+    result = {}
+    for name, columns in signature.items():
+        if not isinstance(columns, list):
+            return None
+        result[name] = []
+        for column in columns:
+            if not isinstance(column, dict) or not isinstance(column.get("name"), str) or not isinstance(column.get("type"), str):
+                return None
+            item = dict(column)
+            kind = re.sub(r" COLLATE [A-Za-z0-9_]+$", "", item["type"])
+            if logical_json_column(name, item["name"]) and kind in ("LONGTEXT", "JSON"):
+                kind = "JSON"
+            item["type"] = kind
+            result[name].append(item)
+    return result
+
+
+def restore_row_values(table, row, source_columns):
+    """Avoid double-encoding JSON when the source used MariaDB LONGTEXT aliases."""
+    result = dict(row)
+    source_types = {c["name"]: c["type"].split(" COLLATE ", 1)[0] for c in source_columns}
+    for column in table.columns:
+        value = result[column.name]
+        if value is None or not logical_json_column(table.name, column.name):
+            continue
+        if source_types[column.name] == "LONGTEXT":
+            try:
+                value = json.loads(value)
+            except (ValueError, TypeError):
+                raise ValueError("Backup contains invalid JSON in an application JSON column.") from None
+        result[column.name] = value if isinstance(column.type, JSON) else json.dumps(value, ensure_ascii=True)
+    return result
 
 
 def canonical(value):
@@ -142,7 +191,7 @@ def restore_images(data):
 def restore_rows(data, images, created_images):
     with db.engine.begin() as connection:
         tables, signature = reflected_schema(connection)
-        if data.get("schema") != signature or set(data.get("rows", {})) != {t.name for t in tables}:
+        if comparable_schema(data.get("schema", {})) != comparable_schema(signature) or set(data.get("rows", {})) != {t.name for t in tables}:
             raise ValueError("Backup schema differs from this database. Migrate the empty target to the backup's schema version first.")
         revision = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() if inspect(connection).has_table("alembic_version") else None
         if data.get("revision") != revision:
@@ -158,7 +207,8 @@ def restore_rows(data, images, created_images):
             if not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != set(table.columns.keys()) for row in rows):
                 raise ValueError("Backup row columns are invalid.")
             if rows:
-                connection.execute(table.insert(), rows)
+                values = [restore_row_values(table, row, data["schema"][table.name]) for row in rows]
+                connection.execute(table.insert(), values)
     return sum(len(rows) for rows in data["rows"].values())
 
 
