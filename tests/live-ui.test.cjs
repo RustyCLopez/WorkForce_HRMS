@@ -20,6 +20,7 @@ function setup(t, { role = "super_admin", streaming = true, mobile = false, tran
     <div class="app-shell"><a id="account-identity"></a><span id="notification-dot"></span><div id="notification-list"></div>
     <span data-count="pending"></span><span class="live-status"><span id="live-label"></span></span>
     <div id="live-content">${initial}</div><div id="toast" hidden></div></div>
+    <dialog id="qr-zoom-dialog"><h2>Attendance QR</h2><button data-close>Close enlarged QR</button><img id="qr-zoom-image" alt="Enlarged attendance QR"><p id="qr-zoom-expiry"></p></dialog>
     <dialog id="reopen-payroll-dialog"><form id="reopen-payroll-form" data-api-form><h2>Reopen payroll</h2><textarea name="reason"></textarea><button>Reopen payroll</button></form></dialog><dialog id="employee-dialog"><h2 id="employee-dialog-title"></h2><form id="employee-form"><input name="name" value="Unsaved employee draft"></form></dialog>
     <dialog id="payroll-dialog"><form id="payroll-form"><input name="salary" type="number" value="30000" required><input name="employee_id" value="1"><button id="save-payroll">Save payroll</button></form><span id="pay-net"></span><span id="pay-error"></span><div id="pay-lines"></div></dialog>
     <dialog id="profile-photo-dialog"><form data-upload-form action="/api/profile/photo"><img id="profile-photo-preview" hidden><span id="profile-preview-hint"></span><input id="profile-photo-file" name="photo" type="file"><button>Save photo</button></form></dialog>
@@ -255,11 +256,57 @@ test("a consumed QR is removed from the computer without losing the rest of the 
   button.click();
   await delay(20);
   assert.ok(window.document.querySelector("#personal-qr img"));
+  window.document.querySelector("[data-qr-enlarge]").click();
+  assert.equal(window.document.getElementById("qr-zoom-dialog").open, true);
   state.qr_status = { token: "watched-token", ready: false, consumed: true };
   await window.WorkForceLive.refresh();
   assert.equal(window.document.querySelector("#personal-qr img"), null);
   assert.match(window.document.getElementById("personal-qr").textContent, /Attendance recorded/);
   assert.equal(window.WorkForceQR.token(), undefined);
+  assert.equal(window.document.getElementById("qr-zoom-dialog").open, false);
+  assert.equal(window.document.getElementById("qr-zoom-image").hasAttribute("src"), false);
+});
+
+test("enlarging a QR reuses its token and expiry and closes before replacement or expiry", async t => {
+  const { window } = setup(t);
+  const document = window.document;
+  const generator = document.createElement("button");
+  generator.dataset.personalQr = "1";
+  document.body.append(generator);
+  const result = { token: "zoom-token", phone_ready: true,
+    url: "http://192.168.1.20:5000/verify/zoom-token", image: "data:image/svg+xml;base64,PHN2Zy8+",
+    expires_at: new Date(Date.now() + 300000).toISOString() };
+  let issues = 0;
+  const originalFetch = window.fetch;
+  window.fetch = async (url, options) => {
+    if (String(url) !== "/api/qr/1") return originalFetch(url, options);
+    issues++;
+    return { ok: true, json: async () => result };
+  };
+  generator.click();
+  await delay(20);
+  const dialog = document.getElementById("qr-zoom-dialog");
+  const large = document.getElementById("qr-zoom-image");
+  document.querySelector("[data-qr-enlarge]").click();
+  assert.equal(dialog.open, true);
+  assert.equal(large.src, document.querySelector("#personal-qr img").src);
+  assert.equal(document.getElementById("qr-zoom-expiry").textContent, document.querySelector("#personal-qr .qr-countdown").textContent);
+  assert.equal(issues, 1);
+  assert.equal(window.WorkForceQR.token(), "zoom-token");
+  dialog.querySelector("[data-close]").click();
+  assert.equal(dialog.open, false);
+  assert.equal(large.hasAttribute("src"), false);
+  document.querySelector("[data-qr-enlarge]").click();
+  generator.click();
+  assert.equal(dialog.open, false);
+  assert.equal(large.hasAttribute("src"), false);
+  await delay(20);
+  assert.equal(issues, 2);
+  document.querySelector("[data-qr-enlarge]").click();
+  window.WorkForceQR.update({ token: "zoom-token", ready: false, message: "This QR expired." });
+  assert.equal(dialog.open, false);
+  assert.equal(large.hasAttribute("src"), false);
+  assert.equal(document.querySelector("[data-qr-enlarge]"), null);
 });
 
 test("live changes retain table scroll and expanded details on their original record", async t => {

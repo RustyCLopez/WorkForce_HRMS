@@ -42,6 +42,7 @@
         <div class="field"><label for="camera-device">Camera</label><select id="camera-device" aria-describedby="camera-status" disabled><option value="">Default camera</option></select></div>
         <div class="camera-buttons"><button type="button" id="camera-start" class="button">{{ icon('camera',17) }} Start camera</button><button type="button" id="camera-stop" class="button secondary" hidden>Stop camera</button></div>
       </div>
+      <div class="camera-preview-options"><button type="button" id="camera-mirror" class="button secondary" aria-pressed="true" aria-controls="camera-video">Mirror preview</button><span>Match the preview to your movement.</span></div>
       <p id="camera-status" class="camera-status" role="status">Start the camera and allow camera access when your browser asks.</p>
       <p class="camera-privacy">{{ icon('shield',15) }} Video stays on this device. No recording or video upload.</p>
     </section>

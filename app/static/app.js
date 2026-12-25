@@ -200,11 +200,28 @@ on("click", "[data-edit-employee]", async (event, button) => {
 let activeEmployeeQR;
 let watchedQR = null;
 let qrInFlight = false;
+function dismissLargeQR() {
+  const dialog = $("#qr-zoom-dialog");
+  if (dialog?.open) dialog.close();
+  $("#qr-zoom-image")?.removeAttribute("src");
+  const expiry = $("#qr-zoom-expiry");
+  if (expiry) expiry.textContent = "";
+}
+function showLargeQR() {
+  if (!watchedQR || Date.now() >= watchedQR.expires) return;
+  const dialog = $("#qr-zoom-dialog");
+  if (!dialog) return;
+  $("#qr-zoom-image").src = watchedQR.image;
+  $("#qr-zoom-expiry").textContent = watchedQR.countdown.textContent;
+  openDialog("qr-zoom-dialog");
+}
+$("#qr-zoom-dialog")?.addEventListener("close", dismissLargeQR);
 window.WorkForceQR = {
   token: () => watchedQR?.token,
   update(next) {
     if (!next || !watchedQR || next.token !== watchedQR.token || next.ready) return;
     const { container, employeeId, personal } = watchedQR;
+    dismissLargeQR();
     clearInterval(qrTimer);
     watchedQR = null;
     const note = make("p", "phone-qr-hint", next.consumed
@@ -218,6 +235,7 @@ window.WorkForceQR = {
 };
 $("#open-phone-qr")?.addEventListener("click", () => {
   if (qrInFlight) return;
+  dismissLargeQR();
   $("#qr-content").replaceChildren(make("p", "phone-qr-hint", "Choose an employee and generate their QR. They can scan it with their phone camera."));
   $("#qr-refresh").disabled = true;
   activeEmployeeQR = null;
@@ -235,6 +253,7 @@ $("#phone-qr-form")?.addEventListener("submit", async event => {
   $("#qr-refresh").disabled = false;
 });
 $("#qr-employee")?.addEventListener("change", () => {
+  dismissLargeQR();
   clearInterval(qrTimer);
   activeEmployeeQR = null;
   watchedQR = null;
@@ -244,6 +263,7 @@ $("#qr-employee")?.addEventListener("change", () => {
 async function renderQR(employeeId, personal = false) {
   if (qrInFlight) return;
   qrInFlight = true;
+  dismissLargeQR();
   const refreshButton = $("#qr-refresh");
   const employeeSelect = $("#qr-employee");
   if (refreshButton) refreshButton.disabled = true;
@@ -255,9 +275,13 @@ async function renderQR(employeeId, personal = false) {
   try {
     const result = await api(`/api/qr/${employeeId}`);
     if (!result.phone_ready) throw new Error("This QR points to a computer-only address. Start START_PHONE.bat, refresh this page, and generate a fresh QR.");
-    const image = make("img");
+    const image = make("img", "attendance-qr-image");
     image.src = result.image;
     image.alt = "Employee attendance QR code";
+    const enlarge = make("button", "button secondary small-button", "Enlarge QR");
+    enlarge.type = "button";
+    enlarge.dataset.qrEnlarge = "";
+    enlarge.addEventListener("click", showLargeQR);
     const countdown = make("p", "qr-countdown");
     const copy = make("button", "button secondary small-button", "Copy scanned URL");
     copy.type = "button";
@@ -269,7 +293,7 @@ async function renderQR(employeeId, personal = false) {
     const address = make("p", "phone-qr-hint", `Phone address: ${new URL(result.url).origin}`);
     const open = make("a", "button secondary small-button", "Open ID & attendance");
     open.href = result.url; open.target = "_blank"; open.rel = "noreferrer";
-    container.replaceChildren(image, countdown, hint, address, open, copy);
+    container.replaceChildren(image, enlarge, countdown, hint, address, open, copy);
     if (personal) {
       const refresh = make("button", "text-button", "Generate a fresh QR");
       refresh.type = "button";
@@ -277,10 +301,12 @@ async function renderQR(employeeId, personal = false) {
       container.append(refresh);
     }
     const expires = Date.parse(result.expires_at);
-    watchedQR = { token: result.token || new URL(result.url).pathname.split("/verify/")[1], container, employeeId, personal };
+    watchedQR = { token: result.token || new URL(result.url).pathname.split("/verify/")[1], container, employeeId, personal,
+      image: result.image, expires, countdown };
     const tick = () => {
       const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
       countdown.textContent = seconds ? `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} · Valid for one attendance scan` : "This code expired. Generate a fresh QR.";
+      if ($("#qr-zoom-dialog")?.open) $("#qr-zoom-expiry").textContent = countdown.textContent;
       if (!seconds) window.WorkForceQR.update({ token: watchedQR?.token, ready: false, message: "This code expired. Generate a fresh QR." });
     };
     tick(); if (watchedQR) qrTimer = setInterval(tick, 1000);
@@ -298,7 +324,7 @@ on("click", "[data-qr]", (event, button) => {
   openDialog("qr-dialog"); renderQR(activeEmployeeQR);
 });
 $("#qr-refresh")?.addEventListener("click", () => { if (activeEmployeeQR) renderQR(activeEmployeeQR); });
-$("#qr-dialog")?.addEventListener("close", () => { clearInterval(qrTimer); watchedQR = null; });
+$("#qr-dialog")?.addEventListener("close", () => { dismissLargeQR(); clearInterval(qrTimer); watchedQR = null; });
 on("click", "[data-personal-qr]", (event, button) => renderQR(button.dataset.personalQr, true));
 on("click", "[data-photo]", async (event, button) => {
   button.disabled = true;

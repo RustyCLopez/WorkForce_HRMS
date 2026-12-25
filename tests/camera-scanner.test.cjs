@@ -13,18 +13,19 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-function setup(t, { mediaReply, scanReply, secure = true } = {}) {
+function setup(t, { mediaReply, scanReply, secure = true, videoWidth = 640, videoHeight = 480, facingMode } = {}) {
   const dom = new JSDOM(`<!doctype html><body><dialog id="scanner-dialog" open>
     <video id="camera-video" muted playsinline></video><div id="camera-placeholder"></div>
     <select id="camera-device" disabled><option value="">Default camera</option></select>
     <button id="camera-start" type="button">Start camera</button><button id="camera-stop" type="button" hidden>Stop camera</button>
+    <button id="camera-mirror" type="button" aria-pressed="true">Mirror preview</button>
     <p id="camera-status" role="status"></p>
     <form id="scan-form"><input id="scan-token" name="token" required><button type="submit">Record attendance</button></form>
     <div id="scan-result" role="status"></div><div id="scan-receipt" hidden></div>
   </dialog></body>`, { url: "http://localhost/attendance", runScripts: "outside-only", pretendToBeVisual: true });
   const { window } = dom;
   const document = window.document;
-  const state = { mediaRequests: [], scanRequests: [], streams: [], decoded: null, refreshes: 0, now: 100000, devices: [
+  const state = { mediaRequests: [], scanRequests: [], streams: [], frames: [], decoded: null, refreshes: 0, now: 100000, devices: [
     { kind: "videoinput", deviceId: "builtin", label: "Laptop camera" },
     { kind: "videoinput", deviceId: "usb", label: "USB webcam" },
   ] };
@@ -37,13 +38,13 @@ function setup(t, { mediaReply, scanReply, secure = true } = {}) {
   Object.defineProperty(window, "isSecureContext", { value: secure });
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
   const video = document.getElementById("camera-video");
-  Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: 640 }, videoHeight: { value: 480 } });
+  Object.defineProperties(video, { readyState: { value: 4 }, videoWidth: { value: videoWidth }, videoHeight: { value: videoHeight } });
   video.play = async () => {};
   video.pause = () => {};
-  window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(16) }) });
+  window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage(video, ...region) { state.frames.push(region); }, getImageData: () => ({ data: new Uint8ClampedArray(16) }) });
   window.jsQR = () => state.decoded ? { data: state.decoded } : null;
   function stream(deviceId = "builtin") {
-    const track = { stops: 0, stop() { this.stops++; }, getSettings: () => ({ deviceId }), addEventListener() {}, removeEventListener() {} };
+    const track = { stops: 0, stop() { this.stops++; }, getSettings: () => ({ deviceId, facingMode }), addEventListener() {}, removeEventListener() {} };
     const value = { track, getTracks: () => [track], getVideoTracks: () => [track] };
     state.streams.push(value);
     return value;
@@ -102,6 +103,53 @@ test("available cameras can be selected before capture without requesting permis
   assert.equal(devices.disabled, false);
   assert.ok([...devices.options].some(option => option.value === "usb"));
   assert.equal(state.mediaRequests.length, 0);
+});
+
+test("laptop preview is mirrored and its toggle leaves camera pixels and attendance scanning intact", async t => {
+  const { document, state, click, advance } = setup(t);
+  const video = document.getElementById("camera-video");
+  assert.equal(video.dataset.mirrored, "true");
+  assert.equal(state.mediaRequests.length, 0);
+  await click("camera-start");
+  await click("camera-mirror");
+  assert.equal(video.dataset.mirrored, "false");
+  assert.equal(document.getElementById("camera-mirror").getAttribute("aria-pressed"), "false");
+  assert.equal(state.mediaRequests.length, 1);
+  state.decoded = "normal-camera-pixels";
+  await advance(200);
+  assert.deepEqual(state.frames[0], [0, 0, 640, 480, 0, 0, 640, 480]);
+  assert.equal(state.scanRequests[0].data.token, "normal-camera-pixels");
+  await click("camera-stop");
+  await click("camera-start");
+  assert.equal(video.dataset.mirrored, "false");
+});
+
+test("rear cameras start without mirroring and retain an explicit preview preference", async t => {
+  const { document, click } = setup(t, { facingMode: "environment" });
+  await click("camera-start");
+  assert.equal(document.getElementById("camera-video").dataset.mirrored, "false");
+  await click("camera-mirror");
+  await click("camera-stop");
+  await click("camera-start");
+  assert.equal(document.getElementById("camera-video").dataset.mirrored, "true");
+});
+
+test("a small central QR gets a native-detail pass after the high-resolution full frame misses it", async t => {
+  const { window, state, click, advance } = setup(t, { videoWidth: 1920, videoHeight: 1080 });
+  window.jsQR = (data, width, height) => width === 918 && height === 918 ? { data: "distant-qr" } : null;
+  await click("camera-start");
+  await advance(200);
+  assert.equal(state.mediaRequests[0].video.width.ideal, 1920);
+  assert.equal(state.mediaRequests[0].video.height.ideal, 1080);
+  assert.deepEqual(state.frames, [[0, 0, 1920, 1080, 0, 0, 1280, 720], [501, 81, 918, 918, 0, 0, 918, 918]]);
+  assert.equal(state.scanRequests[0].data.token, "distant-qr");
+});
+
+test("low-resolution cameras keep the entire native frame without enlarging or cropping it", async t => {
+  const { state, click, advance } = setup(t, { videoWidth: 640, videoHeight: 480 });
+  await click("camera-start");
+  await advance(200);
+  assert.deepEqual(state.frames, [[0, 0, 640, 480, 0, 0, 640, 480]]);
 });
 
 test("denied camera permission gives a useful message and keeps USB/manual scanning available", async t => {

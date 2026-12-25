@@ -1,5 +1,7 @@
 """Authorized scanner receipts reuse saved attendance and current employee identity."""
+import base64
 import unittest
+from xml.etree import ElementTree
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 
@@ -54,6 +56,17 @@ class CameraReceiptTests(unittest.TestCase):
         response = self.post(f"/api/qr/{self.employee_id}")
         self.assertEqual(response.status_code, 200, response.json)
         return response.json["token"]
+
+    def test_attendance_qr_has_an_opaque_white_background(self):
+        self.login("hr@example.com")
+        response = self.post(f"/api/qr/{self.employee_id}")
+        self.assertEqual(response.status_code, 200, response.json)
+        svg = ElementTree.fromstring(base64.b64decode(response.json["image"].split(",", 1)[1]))
+        background = svg.find("{http://www.w3.org/2000/svg}rect")
+        self.assertIsNotNone(background)
+        self.assertEqual(background.attrib["fill"], "white")
+        self.assertEqual(background.attrib["width"], "100%")
+        self.assertEqual(background.attrib["height"], "100%")
 
     def test_hr_receipt_uses_current_photo_identity_and_saved_server_timestamp(self):
         self.login("hr@example.com")
@@ -143,7 +156,7 @@ class CameraReceiptTests(unittest.TestCase):
 
     def test_camera_kiosk_markup_and_local_assets_are_scoped_to_hr_roles(self):
         scanner_ids = {"scanner-dialog", "scanner-title", "camera-stage", "camera-video", "camera-placeholder",
-            "camera-device", "camera-start", "camera-stop", "camera-status", "scan-form", "scan-token", "scan-result", "scan-receipt"}
+            "camera-device", "camera-start", "camera-stop", "camera-mirror", "camera-status", "scan-form", "scan-token", "scan-result", "scan-receipt"}
         assets = {"/static/camera-scanner.css", "/static/vendor/jsQR-1.4.0.js", "/static/camera-scanner.js"}
         for email, is_hr in [("admin@example.com", True), ("hr@example.com", True), ("rusty@example.com", False)]:
             with self.subTest(email=email):

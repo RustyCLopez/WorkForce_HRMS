@@ -256,6 +256,13 @@ body[data-page="portal"] .quick-action strong { font-size: 13px; font-weight: 55
 .personal-id-body .id-rule { margin: 17px 0; }
 .personal-qr .button { width: 100%; }
 .personal-qr .phone-qr-hint { font-size: 12px; color: #6b788d; margin: 10px 0; overflow-wrap: anywhere; }
+.personal-qr > .attendance-qr-image, .qr-content > .attendance-qr-image { display: block; width: 400px; max-width: 100%; height: auto; aspect-ratio: 1; margin: 0 auto 12px; background: #fff; }
+.personal-qr > .attendance-qr-image { width: 100%; }
+#qr-dialog { width: 620px; }
+.qr-zoom-dialog { width: 640px; padding: 24px; text-align: center; }
+.qr-zoom-dialog .dialog-heading { margin-bottom: 12px; text-align: left; }
+#qr-zoom-image { display: block; width: min(100%, 520px, calc(90dvh - 200px)); height: auto; aspect-ratio: 1; margin: 0 auto; background: #fff; }
+.qr-zoom-dialog .qr-countdown { margin-top: 12px; font-size: 13px; color: #56657b; }
 .personal-id > .text-link { padding: 14px; font-size: 12px; }
 .portal-stats { gap: 16px; margin-bottom: 0; }
 .portal-stats > article { padding: 18px; display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 4px 13px; align-content: start; }

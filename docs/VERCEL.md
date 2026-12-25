@@ -9,8 +9,10 @@ Deployment verification passed for all three role logins, private-file protectio
 UI/scanner assets, persistent employee photos after redeployment, fresh QR links
 on the ETR domain, phone attendance views and cross-session audit refresh. All
 238 transferred records and two photos matched the local backup before live
-checks. Automated checks passed: 202 Python tests and 57 Node UI tests. Physical
-webcam/phone scanning and visual acceptance remain for the team.
+checks. The last full backend run passed 202 Python tests. The camera/QR update
+passed 25 focused Python tests and all 62 Node UI tests, covering preview
+mirroring, native-detail decoding, larger QR views and expiration cleanup.
+Physical webcam/phone scanning and visual acceptance remain for the team.
 
 The Vercel function runs the existing Flask application, including the current
 orange-and-white screens, QR attendance, role permissions and reports. XAMPP

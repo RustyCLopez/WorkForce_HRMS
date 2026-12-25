@@ -569,7 +569,7 @@ def qr_issue(employee_id):
         abort(409, "This QR address cannot be opened from a phone. Stop the WorkForce server, start START_PHONE.bat, then generate a fresh QR. Connect both devices to the same Wi-Fi.")
     token, expiry = issue_qr(employee)
     url = base + url_for("web.verify_qr", token=token) if base else url_for("web.verify_qr", token=token, _external=True)
-    image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=6, border=4)
+    image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathFillImage, box_size=10, border=4)
     output = io.BytesIO()
     image.save(output)
     online = parsed.scheme == "https" and (address is None or address.is_global)

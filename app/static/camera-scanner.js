@@ -9,6 +9,7 @@
   const devices = node("camera-device");
   const startButton = node("camera-start");
   const stopButton = node("camera-stop");
+  const mirrorButton = node("camera-mirror");
   const status = node("camera-status");
   const form = node("scan-form");
   const input = node("scan-token");
@@ -26,6 +27,15 @@
   let lastRead = "";
   let missingSince = null;
   let pausedUntil = 0;
+  let mirrorPreference = null;
+
+  function updateMirror() {
+    const facing = stream?.getVideoTracks()[0]?.getSettings?.().facingMode;
+    const mirrored = mirrorPreference ?? (facing !== "environment");
+    // Mirror only the preview. Decode the original camera pixels below.
+    video.dataset.mirrored = String(mirrored);
+    mirrorButton?.setAttribute("aria-pressed", String(mirrored));
+  }
 
   function cameraStatus(message, error = false) {
     status.textContent = message;
@@ -123,10 +133,11 @@
     try {
       const candidate = await media.getUserMedia({
         audio: false,
-        video: { ...(deviceId ? { deviceId: { exact: deviceId } } : {}), width: { ideal: 1280 }, height: { ideal: 720 } }
+        video: { ...(deviceId ? { deviceId: { exact: deviceId } } : {}), width: { ideal: 1920 }, height: { ideal: 1080 } }
       });
       if (request !== generation || !dialog.open || document.hidden) { release(candidate); return; }
       stream = candidate;
+      updateMirror();
       video.srcObject = candidate;
       video.muted = true;
       video.hidden = false;
@@ -258,21 +269,33 @@
     if (request === generation && stream) frameTimer = setTimeout(() => scanFrame(request), 200);
   }
 
+  function decodeRegion(x, y, regionWidth, regionHeight) {
+    const scale = Math.min(1, 1280 / Math.max(regionWidth, regionHeight));
+    const width = Math.round(regionWidth * scale);
+    const height = Math.round(regionHeight * scale);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("Canvas is unavailable");
+    context.drawImage(video, x, y, regionWidth, regionHeight, 0, 0, width, height);
+    const frame = context.getImageData(0, 0, width, height);
+    return window.jsQR(frame.data, width, height, { inversionAttempts: "dontInvert" });
+  }
+
   function scanFrame(request) {
     if (request !== generation || !stream) return;
     if (!dialog.open || document.hidden) { stopCamera(); return; }
     if (!busy && Date.now() >= pausedUntil && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
       try {
-        const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
-        const width = Math.round(video.videoWidth * scale);
-        const height = Math.round(video.videoHeight * scale);
-        if (canvas.width !== width) canvas.width = width;
-        if (canvas.height !== height) canvas.height = height;
-        const context = canvas.getContext("2d", { willReadFrequently: true });
-        if (!context) throw new Error("Canvas is unavailable");
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const frame = context.getImageData(0, 0, canvas.width, canvas.height);
-        const code = window.jsQR(frame.data, frame.width, frame.height, { inversionAttempts: "dontInvert" });
+        const width = video.videoWidth;
+        const height = video.videoHeight;
+        let code = decodeRegion(0, 0, width, height);
+        // Recover native detail around the target when a high-resolution full
+        // frame had to be reduced. No digital enlargement of missing pixels.
+        if (!code?.data && Math.max(width, height) > 1280) {
+          const side = Math.min(1280, Math.round(Math.min(width, height) * .85));
+          code = decodeRegion(Math.floor((width - side) / 2), Math.floor((height - side) / 2), side, side);
+        }
         if (code?.data) {
           missingSince = null;
           const key = canonicalToken(code.data);
@@ -293,6 +316,10 @@
   form.addEventListener("submit", event => { event.preventDefault(); void submitToken(input.value, "manual"); });
   startButton.addEventListener("click", () => { void startCamera(); });
   stopButton.addEventListener("click", () => stopCamera());
+  mirrorButton?.addEventListener("click", () => {
+    mirrorPreference = video.dataset.mirrored !== "true";
+    updateMirror();
+  });
   devices.addEventListener("change", () => { if (stream || starting) { stopCamera(); void startCamera(); } });
   media?.addEventListener?.("devicechange", () => { void listCameras(); });
   dialog.addEventListener("close", () => stopCamera());
@@ -300,5 +327,6 @@
   window.addEventListener("pagehide", () => stopCamera());
   document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera("Camera paused while this tab is hidden. Start it again when ready."); });
   // Enumerating does not request permission. Permission is requested only by Start camera.
+  updateMirror();
   void listCameras();
 })();
