@@ -10,7 +10,7 @@
   <title>{{ title|default('Welcome') }} · WorkForce</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='15') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='16') }}">
   {% if page=='reports' %}<link rel="stylesheet" href="{{ url_for('static', filename='reports.css', v='1') }}">{% endif %}
   {% if page=='settings' %}<link rel="stylesheet" href="{{ url_for('static', filename='rates-editor.css', v='1') }}"><script src="{{ url_for('static', filename='rates-editor.js', v='1') }}" defer></script>{% endif %}
   {% block extra_styles %}{% endblock %}

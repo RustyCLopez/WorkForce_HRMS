@@ -82,7 +82,7 @@
       const csrf = response.headers?.get("X-CSRF-Token");
       if (csrf) {
         document.querySelector('meta[name="csrf-token"]').content = csrf;
-        if (form.elements.csrf_token) form.elements.csrf_token.value = csrf;
+        document.querySelectorAll('input[name="csrf_token"]').forEach(input => { input.value = csrf; });
       }
       if (response.status === 304) { lastSuccess = Date.now(); return {}; }
       result = await response.json().catch(() => ({ error: "Unable to read the response. Refresh this page and try again." }));

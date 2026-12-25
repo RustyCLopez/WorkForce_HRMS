@@ -475,7 +475,8 @@ test("phone attendance enables the valid action after a live schedule change and
       <time id="phone-clock"></time><span id="phone-clock-date"></span>
       <time id="phone-time_in"></time><span id="phone-time_in-date"></span>
       <time id="phone-time_out"></time><span id="phone-time_out-date"></span>
-      <form id="phone-attendance-form"><button name="action" value="Time In" disabled>Time In</button><button name="action" value="Time Out" disabled>Time Out</button></form>
+      <form id="phone-attendance-form"><input name="csrf_token" type="hidden" value="old-attendance-token"><button name="action" value="Time In" disabled>Time In</button><button name="action" value="Time Out" disabled>Time Out</button></form>
+      <form action="/attendance/qr/1/refresh"><input name="csrf_token" type="hidden" value="old-refresh-token"><button>Refresh attendance QR</button></form>
       <p id="phone-result"></p><button id="phone-refresh">Refresh attendance</button>
     </section></body>`, { url: "http://192.168.1.20/verify/token", runScripts: "outside-only", pretendToBeVisual: true });
   t.after(() => dom.window.close());
@@ -494,7 +495,10 @@ test("phone attendance enables the valid action after a live schedule change and
     close() { this.readyState = 2; }
   }
   window.EventSource = PhoneEventSource;
-  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ state: structuredClone(state) }) });
+  let refreshedCSRF = "new-phone-csrf";
+  window.fetch = async () => ({ ok: true, status: 200,
+    headers: { get: name => name === "X-CSRF-Token" ? refreshedCSRF : null },
+    json: async () => ({ state: structuredClone(state) }) });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "app", "static", "phone.js"), "utf8"), dom.getInternalVMContext());
   const timeIn = window.document.querySelector('[value="Time In"]');
   const timeOut = window.document.querySelector('[value="Time Out"]');
@@ -509,14 +513,18 @@ test("phone attendance enables the valid action after a live schedule change and
   assert.equal(timeOut.disabled, true);
   assert.match(window.document.getElementById("phone-shift-window").textContent, /01:00 PM - 10:00 PM/);
   assert.equal(window.document.getElementById("phone-next-note").classList.contains("is-unavailable"), false);
+  assert.equal(window.document.querySelector('meta[name="csrf-token"]').content, refreshedCSRF);
+  for (const token of window.document.querySelectorAll('input[name="csrf_token"]')) assert.equal(token.value, refreshedCSRF);
   Object.assign(state, { status: "On duty", can_time_in: false, can_time_out: true,
     action_help: "Tap Time Out to finish your shift.", presence_status: "Present", punctuality_status: "Late", late_label: "80 min 30 sec" });
+  refreshedCSRF = "rotated-phone-csrf";
   PhoneEventSource.current.emit("change");
   await delay(10);
   assert.equal(timeIn.disabled, true);
   assert.equal(timeOut.disabled, false);
   assert.match(window.document.getElementById("phone-action-help").textContent, /Tap Time Out/);
   assert.match(window.document.getElementById("phone-punctuality").textContent, /Present.*Late.*80 min 30 sec/);
+  for (const token of window.document.querySelectorAll('input[name="csrf_token"]')) assert.equal(token.value, refreshedCSRF);
 });
 
 test("mobile navigation closes with Escape and restores focus without leaving the workspace inert", async t => {

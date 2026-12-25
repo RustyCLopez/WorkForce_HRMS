@@ -135,7 +135,9 @@ def create_app(test_config=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         if request.path.startswith(("/verify/", "/api/phone/")):
-            response.headers["Referrer-Policy"] = "no-referrer"
+            # Keep signed QR paths out of referrers while supplying the origin
+            # required by Flask-WTF's strict HTTPS CSRF checks on phone POSTs.
+            response.headers["Referrer-Policy"] = "strict-origin"
             response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (

@@ -258,11 +258,14 @@ body[data-page="portal"] .quick-action strong { font-size: 13px; font-weight: 55
 .personal-qr .phone-qr-hint { font-size: 12px; color: #6b788d; margin: 10px 0; overflow-wrap: anywhere; }
 .personal-qr > .attendance-qr-image, .qr-content > .attendance-qr-image { display: block; width: 400px; max-width: 100%; height: auto; aspect-ratio: 1; margin: 0 auto 12px; background: #fff; }
 .personal-qr > .attendance-qr-image { width: 100%; }
-#qr-dialog { width: 620px; }
-.qr-zoom-dialog { width: 640px; padding: 24px; text-align: center; }
+#qr-dialog { width: 620px; max-width: calc(100vw - 24px); min-width: 0; box-sizing: border-box; }
+.qr-zoom-dialog { width: 640px; max-width: calc(100vw - 24px); min-width: 0; box-sizing: border-box; padding: 24px; text-align: center; }
 .qr-zoom-dialog .dialog-heading { margin-bottom: 12px; text-align: left; }
-#qr-zoom-image { display: block; width: min(100%, 520px, calc(90dvh - 200px)); height: auto; aspect-ratio: 1; margin: 0 auto; background: #fff; }
+.qr-zoom-dialog .dialog-heading h2 { min-width: 0; overflow-wrap: anywhere; }
+.qr-zoom-dialog .dialog-heading .icon-button { margin: 0; }
+#qr-zoom-image { display: block; width: 100%; max-width: 100%; max-width: min(100%, 520px, calc(90vh - 200px)); height: auto; aspect-ratio: 1; margin: 0 auto; background: #fff; }
 .qr-zoom-dialog .qr-countdown { margin-top: 12px; font-size: 13px; color: #56657b; }
+.qr-zoom-dialog .qr-countdown, .qr-zoom-dialog .form-hint { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .personal-id > .text-link { padding: 14px; font-size: 12px; }
 .portal-stats { gap: 16px; margin-bottom: 0; }
 .portal-stats > article { padding: 18px; display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 4px 13px; align-content: start; }
@@ -561,6 +564,8 @@ dialog::backdrop { background: #14223970; backdrop-filter: blur(4px); }
   .report-card, .rates-card, .payroll-method { padding: 23px; }
   .report-card p { font-size: 14px; }
   dialog { width: calc(100% - 24px); max-width: none; max-height: calc(100dvh - 24px); padding: 24px 20px; }
+  .qr-zoom-dialog { width: calc(100vw - 24px); padding: 20px 16px; }
+  #qr-dialog { width: calc(100vw - 24px); }
   .dialog-heading h2 { font-size: 22px; }
   .form-grid { grid-template-columns: 1fr; gap: 0; }
   .report-filters .form-grid { grid-template-columns: 1fr 1fr; }
