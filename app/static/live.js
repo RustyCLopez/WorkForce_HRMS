@@ -57,6 +57,7 @@
       for (const row of rows) {
         const option = new Option(row.label, String(row.id));
         if (row.salary !== undefined) option.dataset.salary = row.salary;
+        for (const key of ["name", "number", "department"]) if (row[key] !== undefined) option.dataset[key] = row[key];
         select.append(option);
       }
       if (previous && ![...select.options].some(option => option.value === previous) && oldSelected) {

@@ -1,5 +1,5 @@
 {% macro icon(name, size=20) -%}
-<svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#{{ name }}"/></svg>
+<svg width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg', v='3') }}#{{ name }}"/></svg>
 {%- endmacro %}
 {% macro avatar(employee, size='') -%}
 {% if employee.photo_url %}<img class="avatar {{ size }}" src="{{ employee.photo_url }}" alt="{{ employee.name }}">{% else %}<span class="avatar {{ size }} default-avatar" aria-label="No employee photo">{{ icon('user',32 if size=='large' else 18) }}</span>{% endif %}

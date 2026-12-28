@@ -49,6 +49,9 @@ dialog.scanner-dialog {
 .camera-preview-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .camera-preview-options > span { flex: 1 1 150px; font-size: 12px; color: #667182; line-height: 1.6; }
 #camera-mirror[aria-pressed="true"] { border-color: #edb196; color: #a23f1d; background: #fff3ec; }
+#camera-sound[aria-pressed="true"] { border-color: #d8e7dd; color: #32684c; background: #f2f8f4; }
+#camera-sound[data-sound-state="blocked"] { border-color: #edb196; color: #a23f1d; background: #fff3ec; }
+#camera-sound:disabled { opacity: .65; }
 .camera-status { min-height: 42px; margin-top: 12px; font-size: 13px; line-height: 1.6; color: #526173; overflow-wrap: anywhere; }
 .camera-status.is-error { color: #a53727; }
 .camera-privacy { display: flex; align-items: flex-start; gap: 7px; font-size: 11px; color: #667182; }

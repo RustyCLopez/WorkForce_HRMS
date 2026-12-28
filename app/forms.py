@@ -1,6 +1,7 @@
 """Lesson 8: reusable Flask-WTF forms and server-side validators."""
 from flask_wtf import FlaskForm
 from wtforms import DateField, DecimalField, PasswordField, SelectField, StringField, SubmitField, TextAreaField
+from wtforms.fields import SelectChoice
 from wtforms.validators import DataRequired, Email, Length, NumberRange, Optional, Regexp
 
 
@@ -17,6 +18,10 @@ class LoginForm(FlaskForm):
 class EmployeeForm(FlaskForm):
     number = StringField("Employee number", filters=[trimmed], validators=[DataRequired(), Length(max=30), Regexp(r"^[A-Za-z0-9_-]+$")])
     name = StringField("Full name", filters=[trimmed], validators=[DataRequired(), Length(min=2, max=120)])
+    first_name = StringField("First name", filters=[trimmed], validators=[Optional(), Length(max=80)])
+    middle_initial = StringField("Middle initial (optional)", filters=[trimmed], validators=[Optional(), Length(max=8)])
+    last_name = StringField("Last name", filters=[trimmed], validators=[Optional(), Length(max=80)])
+    name_extension = SelectField("Extension (optional)", choices=[SelectChoice("", "None"), *[SelectChoice(value) for value in ("Jr.", "Sr.", "II", "III", "IV", "V")]], validators=[Optional()])
     contact_number = StringField("Contact number", filters=[trimmed], validators=[Optional(), Length(max=30), Regexp(r"^\+?(?=(?:[^0-9]*[0-9]){7,15}[^0-9]*$)[0-9 ()-]{7,30}$", message="Enter a contact number with 7 to 15 digits.")])
     email = StringField("Email address", filters=[trimmed], validators=[DataRequired(), Email(), Length(max=160)])
     department = StringField("Department", filters=[trimmed], validators=[DataRequired(), Length(max=80)])

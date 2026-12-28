@@ -1,0 +1,14 @@
+<dialog id="logout-dialog" class="logout-dialog" aria-labelledby="logout-title" aria-describedby="logout-message logout-warning">
+  <div class="dialog-heading">
+    <h2 id="logout-title">Confirm Sign Out</h2>
+    <button type="button" class="icon-button" data-logout-cancel aria-label="Cancel sign out">{{ icon('close') }}</button>
+  </div>
+  <p id="logout-message">Are you sure you want to sign out of your account?</p>
+  <p id="logout-warning" class="logout-warning">Any unsaved changes will be lost.</p>
+  <p id="logout-status" class="form-hint" role="status" hidden></p>
+  <p id="logout-error" class="form-feedback" role="alert" tabindex="-1" hidden></p>
+  <div class="dialog-actions">
+    <button type="button" class="button secondary" data-logout-cancel autofocus>Cancel</button>
+    <button type="button" class="button" id="logout-confirm">Sign Out</button>
+  </div>
+</dialog>

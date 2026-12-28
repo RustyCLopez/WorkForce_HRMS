@@ -11,6 +11,7 @@ reportlab>=4.4,<5
 Pillow>=12,<14
 cryptography>=46,<49
 Flask-WTF>=1.2,<2
+WTForms>=3.3.2,<4
 email-validator>=2.3,<3
 # Durable private photo storage is required by the Vercel runtime.
 boto3>=1.40,<2

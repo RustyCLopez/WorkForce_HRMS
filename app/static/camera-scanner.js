@@ -10,6 +10,8 @@
   const startButton = node("camera-start");
   const stopButton = node("camera-stop");
   const mirrorButton = node("camera-mirror");
+  const soundButton = node("camera-sound");
+  const soundLabel = node("camera-sound-label");
   const status = node("camera-status");
   const form = node("scan-form");
   const input = node("scan-token");
@@ -28,6 +30,82 @@
   let missingSince = null;
   let pausedUntil = 0;
   let mirrorPreference = null;
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  const soundPreferenceKey = "workforce.kiosk.sound";
+  let soundEnabled = true;
+  let soundBlocked = false;
+  let audioContext = null;
+  let audioUnlocking = null;
+  const sounding = new Set();
+  try { soundEnabled = localStorage.getItem(soundPreferenceKey) !== "off"; } catch (_) { /* Storage is optional. */ }
+
+  function updateSound() {
+    if (!soundButton) return;
+    const unsupported = typeof AudioContext !== "function";
+    soundButton.disabled = unsupported;
+    soundButton.dataset.soundState = unsupported ? "unavailable" : !soundEnabled ? "muted" : soundBlocked ? "blocked" : "on";
+    soundButton.setAttribute("aria-pressed", String(!unsupported && soundEnabled && !soundBlocked));
+    const label = unsupported ? "Scan sounds unavailable in this browser" : soundBlocked && soundEnabled ? "Enable scan sounds" : soundEnabled ? "Mute scan sounds" : "Unmute scan sounds";
+    soundButton.setAttribute("aria-label", label);
+    soundButton.title = label;
+    if (soundLabel) soundLabel.textContent = unsupported ? "Sound unavailable" : soundBlocked && soundEnabled ? "Enable sound" : soundEnabled ? "Sound on" : "Sound off";
+  }
+
+  function stopSound() {
+    sounding.forEach(voice => {
+      try { voice.oscillator.stop(); } catch (_) { /* An ended tone is already silent. */ }
+      try { voice.oscillator.disconnect(); voice.gain.disconnect(); } catch (_) { /* Optional cleanup. */ }
+    });
+    sounding.clear();
+  }
+
+  // Called directly from user gestures; audio never delays camera or scan requests.
+  function unlockSound() {
+    if (!soundEnabled || typeof AudioContext !== "function" || document.hidden) return;
+    try {
+      if (!audioContext || audioContext.state === "closed") audioContext = new AudioContext();
+      if (audioContext.state === "running") { soundBlocked = false; updateSound(); return; }
+      if (audioUnlocking) return;
+      audioUnlocking = Promise.resolve(audioContext.resume()).then(() => {
+        soundBlocked = audioContext?.state !== "running";
+        updateSound();
+      }).catch(() => { soundBlocked = true; updateSound(); }).finally(() => { audioUnlocking = null; });
+    } catch (_) { soundBlocked = true; updateSound(); }
+  }
+
+  function playSound(accepted) {
+    if (!soundEnabled || !dialog.open || document.hidden || audioContext?.state !== "running") return;
+    stopSound();
+    try {
+      // Short, original notification beeps: one bright pulse for a saved scan,
+      // two low pulses for a rejected/unconfirmed scan. No fetched sound assets.
+      const starts = accepted ? [0] : [0, .18];
+      const now = audioContext.currentTime;
+      starts.forEach(offset => {
+        const oscillator = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        const voice = { oscillator, gain };
+        sounding.add(voice);
+        oscillator.type = "sine";
+        oscillator.frequency.setValueAtTime(accepted ? 880 : 220, now + offset);
+        gain.gain.setValueAtTime(0, now + offset);
+        gain.gain.linearRampToValueAtTime(.08, now + offset + .008);
+        gain.gain.linearRampToValueAtTime(0, now + offset + .13);
+        oscillator.connect(gain);
+        gain.connect(audioContext.destination);
+        oscillator.onended = () => {
+          sounding.delete(voice);
+          try { oscillator.disconnect(); gain.disconnect(); } catch (_) { /* Optional cleanup. */ }
+        };
+        oscillator.start(now + offset);
+        oscillator.stop(now + offset + .14);
+      });
+    } catch (_) {
+      stopSound();
+      soundBlocked = true;
+      updateSound();
+    }
+  }
 
   function updateMirror() {
     const facing = stream?.getVideoTracks()[0]?.getSettings?.().facingMode;
@@ -242,6 +320,8 @@
     receipt.replaceChildren();
     try {
       const response = await api("/api/scan", { token });
+      if (response.success !== true) throw new Error(response.message || response.error || "The scan could not be confirmed. Check attendance before trying again.");
+      playSound(true);
       result.className = "scan-result success";
       result.textContent = response.message;
       showReceipt(response);
@@ -251,6 +331,7 @@
       // A live refresh failure must never turn an already recorded scan into a retry.
       Promise.resolve().then(() => refreshSnapshot()).catch(() => {});
     } catch (error) {
+      playSound(false);
       result.className = "scan-result error";
       result.textContent = error.message || "The scan could not be confirmed. Check attendance before trying again.";
       pausedUntil = Date.now() + 2500;
@@ -313,20 +394,37 @@
     scheduleFrame(request);
   }
 
-  form.addEventListener("submit", event => { event.preventDefault(); void submitToken(input.value, "manual"); });
-  startButton.addEventListener("click", () => { void startCamera(); });
+  form.addEventListener("submit", event => { event.preventDefault(); unlockSound(); void submitToken(input.value, "manual"); });
+  startButton.addEventListener("click", () => { unlockSound(); void startCamera(); });
   stopButton.addEventListener("click", () => stopCamera());
   mirrorButton?.addEventListener("click", () => {
     mirrorPreference = video.dataset.mirrored !== "true";
     updateMirror();
   });
+  soundButton?.addEventListener("click", () => {
+    if (soundEnabled && soundBlocked) { unlockSound(); return; }
+    soundEnabled = !soundEnabled;
+    try { localStorage.setItem(soundPreferenceKey, soundEnabled ? "on" : "off"); } catch (_) { /* Storage is optional. */ }
+    if (soundEnabled) unlockSound(); else stopSound();
+    updateSound();
+  });
+  // The sound toggle handles its own gesture. Retrying on pointerdown as well
+  // would turn a successful retry into an immediate mute on the following click.
+  const unlockFromKiosk = event => { if (!soundButton?.contains(event.target)) unlockSound(); };
+  dialog.addEventListener("pointerdown", unlockFromKiosk);
+  dialog.addEventListener("keydown", unlockFromKiosk);
+  document.addEventListener("click", event => { if (event.target.closest?.('[data-open="scanner-dialog"]')) unlockSound(); });
   devices.addEventListener("change", () => { if (stream || starting) { stopCamera(); void startCamera(); } });
   media?.addEventListener?.("devicechange", () => { void listCameras(); });
-  dialog.addEventListener("close", () => stopCamera());
-  dialog.addEventListener("cancel", () => stopCamera());
-  window.addEventListener("pagehide", () => stopCamera());
-  document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera("Camera paused while this tab is hidden. Start it again when ready."); });
+  dialog.addEventListener("close", () => { stopCamera(); stopSound(); });
+  dialog.addEventListener("cancel", () => { stopCamera(); stopSound(); });
+  window.addEventListener("pagehide", () => {
+    stopCamera(); stopSound();
+    try { if (audioContext) Promise.resolve(audioContext.close()).catch(() => {}); } catch (_) { /* Audio cleanup cannot block navigation. */ }
+  });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { stopCamera("Camera paused while this tab is hidden. Start it again when ready."); stopSound(); } });
   // Enumerating does not request permission. Permission is requested only by Start camera.
   updateMirror();
+  updateSound();
   void listCameras();
 })();

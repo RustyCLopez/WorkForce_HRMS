@@ -1,0 +1,38 @@
+/* The original select stays enabled for FormData and native required validation. */
+.employee-combobox { position: relative; min-width: 0; width: 100%; }
+.employee-combobox .employee-combobox-native {
+  position: absolute; width: 1px; min-width: 0; height: 1px; min-height: 0;
+  padding: 0; margin: 0; border: 0; opacity: 0; pointer-events: none;
+}
+.employee-combobox-control { position: relative; display: flex; align-items: center; min-width: 0; }
+.employee-combobox .employee-combobox-input {
+  width: 100%; min-width: 0; min-height: 48px; padding: 11px 76px 11px 13px;
+  font-size: 16px; text-overflow: ellipsis;
+}
+.employee-combobox .employee-combobox-clear {
+  position: absolute; right: 27px; top: 50%; transform: translateY(-50%);
+  width: 40px; height: 40px; min-width: 40px; min-height: 40px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; border: 0;
+  border-radius: 8px; background: transparent; color: #66758a; font-size: 25px; line-height: 1;
+}
+.employee-combobox-clear:hover { background: #fff0e9; color: #cd481e; }
+.employee-combobox-caret { position: absolute; right: 12px; top: 50%; transform: translateY(-58%); color: #66758a; pointer-events: none; }
+.employee-combobox-popup {
+  position: absolute; z-index: 12; inset: calc(100% + 5px) 0 auto; overflow: hidden;
+  background: #fff; border: 1px solid #dce2eb; border-radius: 10px;
+  box-shadow: 0 12px 30px #1b29351c; max-width: 100%;
+}
+.employee-combobox-results { max-height: min(280px, 40dvh); overflow-y: auto; overscroll-behavior: contain; }
+.employee-combobox-option { padding: 11px 13px; cursor: pointer; border-bottom: 1px solid #f0f2f6; overflow-wrap: anywhere; }
+.employee-combobox-option:last-child { border-bottom: 0; }
+.employee-combobox-option:hover, .employee-combobox-option.is-active { background: #fff2ec; }
+.employee-combobox-option[aria-selected="true"] { box-shadow: inset 3px 0 #d14920; }
+.employee-combobox-name { display: block; color: #253347; font-size: 14px; font-weight: 600; line-height: 1.4; }
+.employee-combobox-meta { display: block; margin-top: 3px; color: #66758a; font-size: 12px; line-height: 1.5; }
+.employee-combobox-empty { padding: 16px 13px; color: #66758a; font-size: 13px; line-height: 1.5; }
+.employee-combobox-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.employee-combobox.is-disabled { opacity: .65; }
+@media (max-width: 480px) {
+  .employee-combobox-results { max-height: min(240px, 35dvh); }
+  .employee-combobox-option { padding-block: 12px; }
+}

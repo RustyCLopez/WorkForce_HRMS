@@ -10,21 +10,25 @@
   <title>{{ title|default('Welcome') }} · WorkForce</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='16') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='18') }}">
   {% if page=='reports' %}<link rel="stylesheet" href="{{ url_for('static', filename='reports.css', v='1') }}">{% endif %}
   {% if page=='settings' %}<link rel="stylesheet" href="{{ url_for('static', filename='rates-editor.css', v='1') }}"><script src="{{ url_for('static', filename='rates-editor.js', v='1') }}" defer></script>{% endif %}
+  {% if signed_in %}<link rel="stylesheet" href="{{ url_for('static',filename='logout.css',v='1') }}">{% endif %}
+  {% if signed_in and current_user.is_hr and page=='payroll' %}<link rel="stylesheet" href="{{ url_for('static',filename='employee-combobox.css',v='1') }}">{% endif %}
   {% block extra_styles %}{% endblock %}
   <script src="{{ url_for('static', filename='vendor/morphdom-2.7.8.min.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='app.js', v='12') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js', v='13') }}" defer></script>
+  {% if signed_in %}<script src="{{ url_for('static',filename='logout.js',v='1') }}" defer></script>{% endif %}
+  {% if signed_in and current_user.is_hr and page=='payroll' %}<script src="{{ url_for('static',filename='employee-combobox.js',v='1') }}" defer></script>{% endif %}
   {% if signed_in and current_user.is_hr and page=='attendance' %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='camera-scanner.css', v='3') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='camera-scanner.css', v='4') }}">
   <script src="{{ url_for('static', filename='vendor/jsQR-1.4.0.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='camera-scanner.js', v='2') }}" defer></script>
+  <script src="{{ url_for('static', filename='camera-scanner.js', v='3') }}" defer></script>
   {% endif %}
-  <script src="{{ url_for('static', filename='live.js', v='9') }}" defer></script>
+  <script src="{{ url_for('static', filename='live.js', v='10') }}" defer></script>
   <script src="{{ url_for('static', filename='workspace.js', v='10') }}" defer></script>
 </head>
-<body data-realtime-transport="{{ config.REALTIME_TRANSPORT }}" data-icon-sprite="{{ url_for('static', filename='icons.svg', v='2') }}" data-role="{{ current_user.role if not database_unavailable and not rendering_error and current_user.is_authenticated else '' }}" data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
+<body data-realtime-transport="{{ config.REALTIME_TRANSPORT }}" data-icon-sprite="{{ url_for('static', filename='icons.svg', v='3') }}" data-role="{{ current_user.role if not database_unavailable and not rendering_error and current_user.is_authenticated else '' }}" data-page="{{ page|default('') }}" data-authenticated="{{ 'true' if not database_unavailable and not rendering_error and current_user.is_authenticated else 'false' }}">
 {% block layout %}
 <a class="skip-link" href="#main">Skip to content</a>
 <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
@@ -56,7 +60,7 @@
     <button class="icon-button mobile-menu" id="menu-toggle" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">{{ icon('menu') }}</button>
     <div class="breadcrumb"><span>{{ title }}</span></div>
     <button class="workspace-search" type="button" data-open="workspace-search-dialog" aria-label="Find a page">{{ icon('search',18) }}<span>Find a page</span><kbd>Ctrl K</kbd></button>
-    <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} <time id="workspace-date" datetime="{{ today }}">{{ today.strftime('%d %b %Y') }}</time></span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><a class="top-user" id="account-identity" href="{{ url_for('web.page',page='profile') }}" aria-label="Open your profile">{% include 'partials/user_identity.html' %}</a><form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
+    <div class="topbar-actions"><span class="top-date">{{ icon('calendar',17) }} <time id="workspace-date" datetime="{{ today }}">{{ today.strftime('%d %b %Y') }}</time></span><span class="top-divider"></span><button class="icon-button notification-button" id="notification-toggle" aria-expanded="false" aria-label="Open notifications">{{ icon('bell') }}<span class="notification-dot" id="notification-dot" hidden></span></button><span class="top-divider"></span><a class="top-user" id="account-identity" href="{{ url_for('web.page',page='profile') }}" aria-label="Open your profile">{% include 'partials/user_identity.html' %}</a><form data-logout-form method="post" action="{{ url_for('web.logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="Sign out" aria-label="Sign out">{{ icon('logout',18) }}</button></form></div>
     <section class="notification-panel" id="notification-panel" hidden><div class="panel-heading"><h3>Notifications</h3><button class="text-button" id="mark-read">Mark all read</button></div><div id="notification-list"></div></section>
   </header>
   <main id="main">
@@ -70,6 +74,7 @@
 <div class="toast" id="toast" role="status" hidden></div>
 <dialog id="confirm-dialog"><div class="dialog-heading"><h2 id="confirm-title">Confirm action</h2></div><p id="confirm-message"></p><div class="dialog-actions"><button class="button secondary" data-close>Cancel</button><button class="button" id="confirm-accept">Confirm</button></div></dialog>
 {% if not database_unavailable and not rendering_error and current_user.is_authenticated %}
+{% include 'partials/logout_confirm.html' %}
 <dialog id="qr-zoom-dialog" class="qr-zoom-dialog" aria-labelledby="qr-zoom-title"><div class="dialog-heading"><h2 id="qr-zoom-title">Attendance QR</h2><button type="button" class="icon-button" data-close aria-label="Close enlarged QR">{{ icon('close') }}</button></div><img id="qr-zoom-image" alt="Enlarged employee attendance QR code"><p id="qr-zoom-expiry" class="qr-countdown" role="status"></p><p class="form-hint">Face the QR toward the camera and hold it steady.</p></dialog>
 <dialog id="workspace-search-dialog" class="workspace-search-dialog" aria-labelledby="workspace-search-title"><div class="dialog-heading"><div><span class="eyebrow">YOUR WORKSPACE</span><h2 id="workspace-search-title">Go to a page</h2></div><button type="button" class="icon-button" data-close aria-label="Close page search">{{ icon('close') }}</button></div><label class="sr-only" for="workspace-search-input">Search available pages</label><input type="search" id="workspace-search-input" placeholder="Search attendance, profile, payroll…" autocomplete="off"><nav id="workspace-search-results" aria-label="Matching pages"></nav><p class="search-empty" id="workspace-search-empty" hidden>No matching pages. Try another name.</p><p class="form-hint">Use the arrow keys to browse. Press Escape to close.</p></dialog>
 <dialog id="profile-photo-dialog"><form data-upload-form action="{{ url_for('web.own_profile_photo') }}" enctype="multipart/form-data"><div class="dialog-heading"><h2>Update your profile photo</h2><button type="button" class="icon-button" data-close aria-label="Close">{{ icon('close') }}</button></div><div class="profile-preview"><img id="profile-photo-preview" alt="Selected profile photo" hidden><span id="profile-preview-hint">Choose a photo to preview it here.</span></div><div class="field"><label for="profile-photo-file">Your photo</label><input id="profile-photo-file" type="file" name="photo" accept="image/png,image/jpeg,image/webp" required></div><p class="form-hint">JPG, PNG, or WebP. Maximum 4 MB. Your photo will also appear on your linked employee ID.</p><div class="dialog-actions"><button type="button" class="button secondary" data-close>Cancel</button><button class="button">Save photo</button></div></form></dialog>

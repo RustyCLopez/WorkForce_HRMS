@@ -28,7 +28,8 @@ def seed_employees(existing_rusty=None, adopt_legacy=False, hired_on=None, salar
         raise ValueError("Create the Morning shift before seeding employee records.")
     if existing_rusty:
         rusty = db.session.scalar(select(Employee).where(Employee.number == existing_rusty).with_for_update())
-        if not rusty or rusty.name not in {"Rusty Lopez", SAMPLE_NAMES[0]} or (rusty.user and rusty.user.role != "employee"):
+        registered_rusty = rusty is not None and mapping.get("1") == rusty.id
+        if not rusty or (not registered_rusty and rusty.name not in {"Rusty Lopez", SAMPLE_NAMES[0]}) or (rusty.user and rusty.user.role != "employee"):
             raise ValueError("The selected Rusty record could not be safely identified; no records were changed.")
         if "1" in mapping and mapping["1"] != rusty.id:
             raise ValueError("A different Rusty record is already registered; no records were changed.")
@@ -56,7 +57,9 @@ def seed_employees(existing_rusty=None, adopt_legacy=False, hired_on=None, salar
             db.session.add(DefaultShiftHistory(employee_id=employee.id, shift_id=shift.id,
                 effective_from=date(1000, 1, 1), reason="Initial default shift"))
             created += 1
-        elif employee.name != name:
+        # Verified HR name parts take precedence over the initial sample label.
+        # Re-seeding must not desynchronize name/full_name or the linked login.
+        elif not employee.has_structured_name and employee.name != name:
             previous = employee.name
             employee.name = name
             db.session.add(AuditLog(action="Employee name updated", entity=f"Employee {employee.number}",

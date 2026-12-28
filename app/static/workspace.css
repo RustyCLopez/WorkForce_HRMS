@@ -266,6 +266,10 @@ body[data-page="portal"] .quick-action strong { font-size: 13px; font-weight: 55
 #qr-zoom-image { display: block; width: 100%; max-width: 100%; max-width: min(100%, 520px, calc(90vh - 200px)); height: auto; aspect-ratio: 1; margin: 0 auto; background: #fff; }
 .qr-zoom-dialog .qr-countdown { margin-top: 12px; font-size: 13px; color: #56657b; }
 .qr-zoom-dialog .qr-countdown, .qr-zoom-dialog .form-hint { min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.employee-legacy-name { padding: 14px 16px; border: 1px solid #f1d4c2; border-radius: 10px; background: #fff8f2; }
+.employee-legacy-name > p:first-child { color: #6a4634; line-height: 1.6; overflow-wrap: anywhere; }
+.employee-legacy-name .checkbox-label { margin-bottom: 4px; }
+.employee-legacy-name .form-hint { margin-bottom: 0; }
 .personal-id > .text-link { padding: 14px; font-size: 12px; }
 .portal-stats { gap: 16px; margin-bottom: 0; }
 .portal-stats > article { padding: 18px; display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 4px 13px; align-content: start; }
@@ -336,7 +340,7 @@ body[data-page="portal"] .quick-action strong { font-size: 13px; font-weight: 55
 .method-steps strong, .method-steps p { font-size: 14px; }
 .method-steps p { color: #748095; }
 .method-steps > div > span { display: none; }
-dialog { border: 1px solid #e0e5ed; border-radius: 17px; padding: 27px; width: 510px; box-shadow: 0 25px 90px #17243e33; max-height: calc(100dvh - 40px); }
+dialog { border: 1px solid #e0e5ed; border-radius: 17px; padding: 27px; width: 510px; min-width: 0; max-width: calc(100vw - 24px); box-sizing: border-box; box-shadow: 0 25px 90px #17243e33; max-height: calc(100dvh - 40px); }
 dialog::backdrop { background: #14223970; backdrop-filter: blur(4px); }
 .wide-dialog { width: 700px; }
 .payroll-dialog { width: 980px; }
@@ -345,6 +349,7 @@ dialog::backdrop { background: #14223970; backdrop-filter: blur(4px); }
 .dialog-heading .icon-button { margin-top: -6px; margin-right: -7px; flex-shrink: 0; }
 .dialog-actions { border-color: #e8ecf2; margin-top: 25px; padding-top: 20px; gap: 10px; }
 .form-grid { gap: 0 18px; }
+.form-grid > .full { grid-column: 1 / -1; }
 .field { margin-bottom: 20px; gap: 8px; }
 .field label, .form-grid .field label, .login-form .field label { font-size: 14px; font-weight: 550; color: #56657b; }
 .form-grid .field > input, .form-grid .field > select, .form-grid .field > textarea { font-size: 16px; }
@@ -563,7 +568,7 @@ dialog::backdrop { background: #14223970; backdrop-filter: blur(4px); }
   .report-grid { gap: 17px; }
   .report-card, .rates-card, .payroll-method { padding: 23px; }
   .report-card p { font-size: 14px; }
-  dialog { width: calc(100% - 24px); max-width: none; max-height: calc(100dvh - 24px); padding: 24px 20px; }
+  dialog { width: calc(100% - 24px); max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); padding: 24px 20px; }
   .qr-zoom-dialog { width: calc(100vw - 24px); padding: 20px 16px; }
   #qr-dialog { width: calc(100vw - 24px); }
   .dialog-heading h2 { font-size: 22px; }

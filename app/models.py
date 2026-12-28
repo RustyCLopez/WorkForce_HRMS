@@ -49,6 +49,10 @@ class Employee(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     number = db.Column(db.String(30), nullable=False, unique=True)
     name = db.Column(db.String(120), nullable=False)
+    first_name = db.Column(db.String(80))
+    middle_initial = db.Column(db.String(8))
+    last_name = db.Column(db.String(80))
+    name_extension = db.Column(db.String(12))
     email = db.Column(db.String(160), nullable=False, unique=True)
     contact_number = db.Column(db.String(30))
     department = db.Column(db.String(80), nullable=False)
@@ -64,6 +68,15 @@ class Employee(db.Model):
     shift_id = db.Column(db.Integer, db.ForeignKey("shift.id"))
     user = db.relationship("User", back_populates="employee")
     shift = db.relationship("Shift")
+
+    @property
+    def has_structured_name(self):
+        return bool(self.first_name and self.last_name)
+
+    @property
+    def full_name(self):
+        from .names import format_name
+        return format_name(self.first_name, self.middle_initial, self.last_name, self.name_extension) if self.has_structured_name else self.name
 
     @property
     def photo_url(self):

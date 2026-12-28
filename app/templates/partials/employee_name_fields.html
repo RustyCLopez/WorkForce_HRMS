@@ -1,0 +1,9 @@
+<div class="full employee-legacy-name" id="employee-legacy-name-panel" hidden>
+  <p>Existing name: <strong id="employee-legacy-name-label"></strong></p>
+  <label class="checkbox-label"><input id="employee-preserve-name" name="preserve_legacy_name" type="checkbox" value="true"> Keep the existing name while editing other details</label>
+  <p class="form-hint">Uncheck to enter verified name parts. Existing names are kept intact until HR confirms their parts.</p>
+</div>
+<div class="field">{{ employee_form.first_name.label }}{{ employee_form.first_name(required=true, autocomplete='given-name') }}</div>
+<div class="field">{{ employee_form.middle_initial.label }}{{ employee_form.middle_initial(placeholder='e.g. M.', maxlength='8') }}</div>
+<div class="field">{{ employee_form.last_name.label }}{{ employee_form.last_name(required=true, autocomplete='family-name') }}</div>
+<div class="field">{{ employee_form.name_extension.label }}{{ employee_form.name_extension() }}</div>

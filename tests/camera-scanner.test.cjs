@@ -13,22 +13,50 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-function setup(t, { mediaReply, scanReply, secure = true, videoWidth = 640, videoHeight = 480, facingMode } = {}) {
+function setup(t, { mediaReply, scanReply, secure = true, videoWidth = 640, videoHeight = 480, facingMode, audio, soundPreference, blockedStorage = false } = {}) {
   const dom = new JSDOM(`<!doctype html><body><dialog id="scanner-dialog" open>
     <video id="camera-video" muted playsinline></video><div id="camera-placeholder"></div>
     <select id="camera-device" disabled><option value="">Default camera</option></select>
     <button id="camera-start" type="button">Start camera</button><button id="camera-stop" type="button" hidden>Stop camera</button>
     <button id="camera-mirror" type="button" aria-pressed="true">Mirror preview</button>
+    <button id="camera-sound" type="button" aria-pressed="true"><span id="camera-sound-label">Sound on</span></button>
     <p id="camera-status" role="status"></p>
     <form id="scan-form"><input id="scan-token" name="token" required><button type="submit">Record attendance</button></form>
     <div id="scan-result" role="status"></div><div id="scan-receipt" hidden></div>
   </dialog></body>`, { url: "http://localhost/attendance", runScripts: "outside-only", pretendToBeVisual: true });
   const { window } = dom;
   const document = window.document;
-  const state = { mediaRequests: [], scanRequests: [], streams: [], frames: [], decoded: null, refreshes: 0, now: 100000, devices: [
+  const state = { mediaRequests: [], scanRequests: [], streams: [], frames: [], audioContexts: [], tones: [], decoded: null, refreshes: 0, now: 100000, devices: [
     { kind: "videoinput", deviceId: "builtin", label: "Laptop camera" },
     { kind: "videoinput", deviceId: "usb", label: "USB webcam" },
   ] };
+  if (soundPreference) window.localStorage.setItem("workforce.kiosk.sound", soundPreference);
+  if (blockedStorage) Object.defineProperty(window, "localStorage", { get() { throw new Error("Storage blocked"); } });
+  if (audio) window.AudioContext = class {
+    constructor() {
+      if (audio.constructError) throw new Error("No audio device");
+      this.state = "suspended";
+      this.resumes = 0;
+      this.destination = {};
+      state.audioContexts.push(this);
+    }
+    get currentTime() { return state.now / 1000; }
+    resume() {
+      this.resumes++;
+      if (audio.resumeError) return Promise.reject(new Error("Autoplay blocked"));
+      this.state = "running";
+      return Promise.resolve();
+    }
+    close() { this.state = "closed"; return Promise.resolve(); }
+    createOscillator() {
+      if (audio.toneError) throw new Error("Audio output unavailable");
+      const tone = { frequency: { setValueAtTime(value) { tone.hz = value; } }, stops: [],
+        connect() {}, disconnect() { tone.disconnected = true; }, start(at) { tone.startsAt = at; }, stop(at) { tone.stops.push(at); } };
+      state.tones.push(tone);
+      return tone;
+    }
+    createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {}, disconnect() {} }; }
+  };
   let nextTimer = 0;
   const timers = new Map();
   window.setTimeout = (callback, delay = 0) => { const id = ++nextTimer; timers.set(id, { callback, due: state.now + Number(delay) }); return id; };
@@ -317,6 +345,161 @@ test("camera recognizes the same token submitted through a full verification URL
   await click("camera-start");
   await advance(5000);
   assert.equal(state.scanRequests.length, 1);
+});
+
+test("scan audio waits for a gesture and sounds only after the server accepts the USB scan", async t => {
+  const pending = deferred();
+  const { state, submit, document } = setup(t, { audio: {}, scanReply: () => pending.promise });
+  await flush();
+  assert.equal(state.audioContexts.length, 0);
+  await submit("usb-time-in");
+  assert.equal(state.audioContexts.length, 1);
+  assert.equal(state.tones.length, 0);
+  pending.resolve({ success: true, message: "Time In recorded." });
+  await flush();
+  assert.deepEqual(state.tones.map(tone => tone.hz), [880]);
+  assert.equal(state.tones[0].startsAt, state.now / 1000);
+  assert.equal(document.getElementById("scan-result").textContent, "Time In recorded.");
+  assert.equal(state.refreshes, 1);
+});
+
+test("a webcam Time Out has the same accepted sound without bypassing QR replay prevention", async t => {
+  const { state, click, advance } = setup(t, { audio: {}, scanReply: async () => ({ success: true, message: "Time Out recorded." }) });
+  state.decoded = "camera-time-out";
+  await click("camera-start");
+  await advance(5000);
+  assert.equal(state.scanRequests.length, 1);
+  assert.deepEqual(state.tones.map(tone => tone.hz), [880]);
+  assert.equal(state.audioContexts.length, 1);
+});
+
+test("invalid, expired, cooldown and network failures play error feedback and retain the rejection reason", async t => {
+  const messages = ["Invalid QR token.", "QR expired. Generate a fresh QR.", "Scan cooldown: wait 60 seconds.", "Failed to fetch"];
+  for (const message of messages) {
+    await t.test(message, async sub => {
+      const { state, document, submit } = setup(sub, { audio: {}, scanReply: async () => { throw new Error(message); } });
+      await submit("rejected-token");
+      assert.deepEqual(state.tones.map(tone => tone.hz), [220, 220]);
+      assert.equal(document.getElementById("scan-result").textContent, message);
+      assert.equal(state.refreshes, 0);
+      assert.equal(document.getElementById("scan-token").disabled, false);
+    });
+  }
+});
+
+test("an unaccepted HTTP response never receives success feedback", async t => {
+  const { state, document, submit } = setup(t, { audio: {}, scanReply: async () => ({ success: false, message: "Attendance was rejected." }) });
+  await submit("unaccepted-token");
+  assert.deepEqual(state.tones.map(tone => tone.hz), [220, 220]);
+  assert.equal(state.refreshes, 0);
+  assert.equal(document.getElementById("scan-result").className, "scan-result error");
+});
+
+test("mute persists, stops current sounds and does not interrupt camera or attendance", async t => {
+  const { state, window, document, click, submit } = setup(t, { audio: {} });
+  await click("camera-start");
+  await submit("first-accepted");
+  const first = state.tones[0];
+  await click("camera-sound");
+  assert.equal(first.stops.at(-1), undefined);
+  assert.equal(first.disconnected, true);
+  assert.equal(document.getElementById("camera-sound").getAttribute("aria-pressed"), "false");
+  assert.equal(document.getElementById("camera-sound").getAttribute("aria-label"), "Unmute scan sounds");
+  assert.equal(window.localStorage.getItem("workforce.kiosk.sound"), "off");
+  await submit("muted-accepted");
+  assert.equal(state.tones.length, 1);
+  assert.equal(state.scanRequests.length, 2);
+  assert.equal(state.streams[0].track.stops, 0);
+  await click("camera-sound");
+  await submit("unmuted-accepted");
+  assert.equal(state.tones.length, 2);
+  assert.equal(state.audioContexts.length, 1);
+  assert.equal(window.localStorage.getItem("workforce.kiosk.sound"), "on");
+});
+
+test("saved mute preference avoids opening an audio context until unmuted", async t => {
+  const { state, document, click, submit } = setup(t, { audio: {}, soundPreference: "off" });
+  await submit("quiet-token");
+  assert.equal(state.audioContexts.length, 0);
+  assert.equal(state.tones.length, 0);
+  assert.equal(document.getElementById("camera-sound-label").textContent, "Sound off");
+  await click("camera-sound");
+  await submit("audible-token");
+  assert.equal(state.tones.length, 1);
+});
+
+test("rapid scan feedback cancels prior sound nodes instead of overlapping instances", async t => {
+  const { state, submit } = setup(t, { audio: {} });
+  await submit("accepted-one");
+  const previous = state.tones[0];
+  await submit("accepted-two");
+  assert.equal(state.tones.length, 2);
+  assert.equal(previous.disconnected, true);
+  assert.equal(previous.stops.at(-1), undefined);
+  assert.equal(state.audioContexts.length, 1);
+});
+
+test("missing Web Audio, unavailable hardware, autoplay rejection and output errors never block attendance", async t => {
+  for (const audio of [undefined, { constructError: true }, { resumeError: true }, { toneError: true }]) {
+    await t.test(JSON.stringify(audio) || "unsupported", async sub => {
+      const { state, document, submit } = setup(sub, { audio });
+      await submit("valid-despite-audio");
+      await submit("another-valid-despite-audio");
+      assert.equal(state.scanRequests.length, 2);
+      assert.equal(state.refreshes, 2);
+      assert.equal(document.getElementById("scan-result").className, "scan-result success");
+      assert.equal(document.getElementById("scan-token").disabled, false);
+      if (!audio) {
+        assert.equal(document.getElementById("camera-sound").disabled, true);
+        assert.equal(document.getElementById("camera-sound-label").textContent, "Sound unavailable");
+      }
+    });
+  }
+});
+
+test("blocked preference storage does not prevent mute control or scanning", async t => {
+  const { state, click, submit } = setup(t, { audio: {}, blockedStorage: true });
+  await click("camera-sound");
+  await submit("muted-storage-blocked");
+  assert.equal(state.tones.length, 0);
+  assert.equal(state.refreshes, 1);
+  await click("camera-sound");
+  await submit("enabled-storage-blocked");
+  assert.equal(state.tones.length, 1);
+});
+
+test("retrying blocked sound enables audio without the pointerdown and click muting it again", async t => {
+  const audio = { resumeError: true };
+  const { window, document, state, click, submit } = setup(t, { audio });
+  await submit("accepted-while-blocked");
+  const toggle = document.getElementById("camera-sound");
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(document.getElementById("camera-sound-label").textContent, "Enable sound");
+  audio.resumeError = false;
+  toggle.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  await flush();
+  await click("camera-sound");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.equal(document.getElementById("camera-sound-label").textContent, "Sound on");
+  await submit("accepted-with-restored-sound");
+  assert.equal(state.tones.length, 1);
+});
+
+test("closing the kiosk silences feedback and a late server reply does not play outside the kiosk", async t => {
+  let pending;
+  const { document, state, submit } = setup(t, { audio: {}, scanReply: () => pending ? pending.promise : Promise.resolve({ success: true, message: "Saved." }) });
+  await submit("first-accepted");
+  const current = state.tones[0];
+  pending = deferred();
+  await submit("second-pending");
+  const dialog = document.getElementById("scanner-dialog");
+  dialog.open = false;
+  dialog.dispatchEvent(new document.defaultView.Event("close"));
+  assert.equal(current.disconnected, true);
+  pending.resolve({ success: true, message: "Saved after close." });
+  await flush();
+  assert.equal(state.tones.length, 1);
+  assert.equal(state.refreshes, 2);
 });
 
 test("script safely does nothing on pages without the HR kiosk", t => {

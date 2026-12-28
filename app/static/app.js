@@ -125,6 +125,7 @@ function formBusy(form, busy) {
 
 on("submit", "[data-api-form]", async (event, form) => {
   event.preventDefault();
+  if (form.id === "employee-form" && !validateEmployeeName()) return;
   if (!formBusy(form, true)) return;
   try {
     const upload = form.enctype === "multipart/form-data";
@@ -166,6 +167,7 @@ on("change", "#employee-shift", toggleDefaultShiftChange);
 function resetEmployeeForm() {
   if (!employeeForm) return;
   employeeForm.reset();
+  configureEmployeeName();
   setPhotoPreview(employeeForm, null);
   delete employeeForm.dataset.originalShift;
   toggleDefaultShiftChange();
@@ -185,6 +187,7 @@ on("click", "[data-edit-employee]", async (event, button) => {
     for (const [key, value] of Object.entries(employee)) {
       if (employeeForm.elements[key] && employeeForm.elements[key].type !== "file") employeeForm.elements[key].value = value ?? "";
     }
+    configureEmployeeName(employee);
     employeeForm.action = `/api/employees/${employee.id}`;
     toggleDefaultShiftChange();
     const summary = $("#employee-shift-summary");
@@ -196,6 +199,42 @@ on("click", "[data-edit-employee]", async (event, button) => {
     openDialog("employee-dialog");
   } catch (error) { toast(error.message, true); }
 });
+
+function configureEmployeeName(employee = null) {
+  const panel = $("#employee-legacy-name-panel");
+  const preserve = $("#employee-preserve-name");
+  if (!panel || !preserve) return;
+  const legacy = Boolean(employee && !employee.has_structured_name);
+  panel.hidden = !legacy;
+  preserve.disabled = !legacy;
+  preserve.checked = legacy;
+  $("#employee-legacy-name-label").textContent = legacy ? employee.name : "";
+  toggleEmployeeName();
+}
+function toggleEmployeeName() {
+  if (!employeeForm) return;
+  const preserve = $("#employee-preserve-name");
+  const keep = Boolean(preserve && !preserve.disabled && preserve.checked);
+  for (const name of ["first_name", "middle_initial", "last_name", "name_extension"]) {
+    const input = employeeForm.elements[name];
+    if (!input) continue;
+    input.disabled = keep;
+    input.required = !keep && ["first_name", "last_name"].includes(name);
+    input.setCustomValidity("");
+  }
+}
+on("change", "#employee-preserve-name", toggleEmployeeName);
+function validateEmployeeName() {
+  if (!employeeForm) return true;
+  for (const name of ["first_name", "last_name"]) {
+    const input = employeeForm.elements[name];
+    if (!input || input.disabled) continue;
+    input.value = input.value.trim().replace(/\s+/g, " ");
+    input.setCustomValidity(input.value ? "" : `Enter the employee's ${name.replace("_", " ")}.`);
+  }
+  return employeeForm.reportValidity();
+}
+on("input", '#employee-form input[name="first_name"], #employee-form input[name="last_name"]', (event, input) => input.setCustomValidity(""));
 
 let activeEmployeeQR;
 let watchedQR = null;
@@ -366,7 +405,9 @@ on("click", "#pay-standard-cutoff", useStandardCutoff);
 const peso = amount => new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" }).format(amount);
 function schedulePayrollPreview() {
   clearTimeout(previewTimer);
+  previewRequest++;
   if (!payrollForm) return;
+  $("#save-payroll").disabled = true;
   previewTimer = setTimeout(previewPayroll, 300);
 }
 async function previewPayroll() {
@@ -431,7 +472,18 @@ payrollForm?.elements.use_all_approved_ot?.addEventListener("change", event => {
   if (!event.target.checked) $("#pay-overtime").value = (Math.floor(Number($("#pay-overtime").value) * 100) / 100).toFixed(2);
 });
 $("#pay-employee")?.addEventListener("change", event => {
-  $("#pay-salary").value = event.target.selectedOptions[0].dataset.salary;
+  const selected = event.target.selectedOptions[0];
+  if (!selected?.value) {
+    clearTimeout(previewTimer);
+    previewRequest++;
+    $("#pay-net").textContent = "—";
+    $("#pay-lines").replaceChildren(make("p", "", "Choose an employee to preview payroll."));
+    $("#pay-review")?.replaceChildren();
+    $("#pay-error").textContent = "Choose an employee from the search results.";
+    $("#save-payroll").disabled = true;
+    return;
+  }
+  $("#pay-salary").value = selected.dataset.salary;
   schedulePayrollPreview();
 });
 $("#pay-frequency")?.addEventListener("change", event => {

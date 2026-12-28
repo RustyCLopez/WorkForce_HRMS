@@ -1,0 +1,12 @@
+.logout-dialog { width: 460px; max-width: calc(100vw - 24px); min-width: 0; box-sizing: border-box; }
+.logout-dialog .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.logout-dialog .dialog-heading h2 { min-width: 0; overflow-wrap: anywhere; }
+.logout-dialog > p { line-height: 1.65; }
+.logout-dialog .logout-warning { padding: 12px 14px; margin-top: 16px; border: 1px solid #f6decc; border-radius: 10px; background: #fff7ed; color: #83532e; font-size: 14px; }
+.logout-dialog .dialog-actions { position: static; margin-inline: 0; padding-inline: 0; }
+.logout-dialog .dialog-actions .button { min-width: 100px; }
+.logout-dialog [hidden] { display: none; }
+@media (max-width: 480px) {
+  .logout-dialog { padding: 24px 20px; }
+  .logout-dialog .dialog-actions .button { flex: 1 1 0; }
+}

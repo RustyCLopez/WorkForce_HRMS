@@ -22,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from . import db
 from .forms import EmployeeForm, LeaveForm, LoginForm
 from .media import save_upload
+from .names import NAME_FIELDS, employee_name_values
 from .models import Attendance, AuditLog, CorrectionRequest, DefaultShiftHistory, Employee, LeaveRequest, Notification, OvertimeRequest, Payroll, QRToken, ScanLog, Setting, Shift, ShiftAssignment, User, utcnow
 from .realtime import event_stream, live_response
 from .services import DEFAULT_RATES, accessible_employee, attendance_day, audit, compute_payroll, hr_required, inspect_qr, issue_qr, local_date, local_now, local_time, money, notify, payroll_rates, phone_attendance_state, prime_shift_cache, read_date, record_scan, refresh_attendance, shift_for, shift_ranges, shift_window, super_required, to_utc
@@ -99,6 +100,8 @@ def employee_json(employee):
     history = db.session.scalars(select(DefaultShiftHistory).options(joinedload(DefaultShiftHistory.shift)).where(
         DefaultShiftHistory.employee_id==employee.id).order_by(DefaultShiftHistory.effective_from.desc()).limit(10)).all()
     return {"id": employee.id, "number": employee.number, "name": employee.name, "email": employee.email,
+            **{field: getattr(employee, field) for field in NAME_FIELDS}, "full_name": employee.full_name,
+            "has_structured_name": employee.has_structured_name,
             "department": employee.department, "position": employee.position, "status": employee.status,
             "salary": float(employee.salary), "hired_on": employee.hired_on.isoformat(),
             "employment_type": employee.employment_type, "shift_id": employee.shift_id,
@@ -351,7 +354,7 @@ def live_view():
         date_label=local_date().strftime("%d %b %Y"), today=local_date().isoformat(), year=local_date().year,
         csrf_token=generate_csrf(),
         options={
-            "employees": [{"id": e.id, "label": f"{e.name} · {e.number}", **({"salary": float(e.salary)} if current_user.is_hr else {})}
+            "employees": [{"id": e.id, "label": f"{e.name} · {e.number}", "name": e.name, "number": e.number, "department": e.department, **({"salary": float(e.salary)} if current_user.is_hr else {})}
                           for e in context["employees"] if e.status == "Active"],
             "employee_filters": [{"id": e.id, "label": f"{e.name} · {e.number}"} for e in context["employees"]],
             "departments": [{"id": value, "label": value} for value in context["departments"]],
@@ -395,13 +398,18 @@ def get_employee(employee_id):
 @hr_required
 def save_employee(employee_id=None):
     data = payload()
-    form = validate_form(EmployeeForm, data)
     employee = db.session.scalar(select(Employee).where(Employee.id==employee_id).with_for_update()
         .execution_options(populate_existing=True)) if employee_id else Employee()
     if employee is None:
         abort(404)
     if employee_id and employee.user and employee.user.role != "employee" and current_user.role != "super_admin":
         abort(403, "Only a Super Admin may edit an employee linked to an administrator account.")
+    try:
+        names = employee_name_values(data, employee if employee_id else None)
+    except ValueError as error:
+        abort(400, str(error))
+    data.update({key: value if value is not None else "" for key, value in names.items()})
+    form = validate_form(EmployeeForm, data)
     if employee_id and employee.user_id == current_user.id and form.status.data != "Active":
         abort(400, "You cannot deactivate your own account.")
     before = employee_json(employee) if employee_id else None
@@ -418,6 +426,8 @@ def save_employee(employee_id=None):
         abort(409, "The employee number or email is already in use.")
     for name in ("number", "name", "department", "position", "hired_on", "employment_type", "status"):
         setattr(employee, name, getattr(form, name).data)
+    for name in NAME_FIELDS:
+        setattr(employee, name, names[name])
     employee.email = email
     if "contact_number" in data:
         employee.contact_number = form.contact_number.data or None
