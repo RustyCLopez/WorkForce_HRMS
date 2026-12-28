@@ -10,14 +10,14 @@
   <title>{{ title|default('Welcome') }} · WorkForce</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='18') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css', v='19') }}">
   {% if page=='reports' %}<link rel="stylesheet" href="{{ url_for('static', filename='reports.css', v='1') }}">{% endif %}
   {% if page=='settings' %}<link rel="stylesheet" href="{{ url_for('static', filename='rates-editor.css', v='1') }}"><script src="{{ url_for('static', filename='rates-editor.js', v='1') }}" defer></script>{% endif %}
   {% if signed_in %}<link rel="stylesheet" href="{{ url_for('static',filename='logout.css',v='1') }}">{% endif %}
   {% if signed_in and current_user.is_hr and page=='payroll' %}<link rel="stylesheet" href="{{ url_for('static',filename='employee-combobox.css',v='1') }}">{% endif %}
   {% block extra_styles %}{% endblock %}
   <script src="{{ url_for('static', filename='vendor/morphdom-2.7.8.min.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='app.js', v='13') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js', v='14') }}" defer></script>
   {% if signed_in %}<script src="{{ url_for('static',filename='logout.js',v='1') }}" defer></script>{% endif %}
   {% if signed_in and current_user.is_hr and page=='payroll' %}<script src="{{ url_for('static',filename='employee-combobox.js',v='1') }}" defer></script>{% endif %}
   {% if signed_in and current_user.is_hr and page=='attendance' %}

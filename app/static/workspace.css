@@ -355,6 +355,8 @@ dialog::backdrop { background: #14223970; backdrop-filter: blur(4px); }
 .form-grid .field > input, .form-grid .field > select, .form-grid .field > textarea { font-size: 16px; }
 .form-hint, .field small { font-size: 13px; color: #748196; line-height: 1.7; }
 .field-error, #scan-result { font-size: 14px; }
+.employee-name-error { color: #b33118; }
+#employee-form [aria-invalid="true"] { border-color: #b33118; }
 .checkbox-label { font-size: 14px; color: #5d6c81; }
 .form-feedback { color: #a13d29; background: #fff1ec; border: 1px solid #f1cdbf; border-radius: 8px; padding: 12px 14px; font-size: 14px; line-height: 1.6; margin-bottom: 20px; }
 .password-field { position: relative; }

@@ -220,21 +220,42 @@ function toggleEmployeeName() {
     if (!input) continue;
     input.disabled = keep;
     input.required = !keep && ["first_name", "last_name"].includes(name);
-    input.setCustomValidity("");
+    setEmployeeNameValidation(input, "");
   }
 }
 on("change", "#employee-preserve-name", toggleEmployeeName);
+function setEmployeeNameValidation(input, message) {
+  input.setCustomValidity(message);
+  if (message) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+  const note = employeeForm?.querySelector(`[data-name-error="${input.name}"]`);
+  if (note) {
+    note.textContent = message;
+    note.hidden = !message;
+  }
+}
+function employeeNameMessage(input) {
+  return input.required && !input.disabled && !input.value.trim() ? `Enter the employee's ${input.name.replace("_", " ")}.` : "";
+}
+// Native required validation can stop submission before the submit handler runs.
+// Capture that path too, while retaining the browser's focus and validation UI.
+employeeForm?.addEventListener("invalid", event => {
+  const input = event.target;
+  if (["first_name", "last_name"].includes(input.name)) setEmployeeNameValidation(input, employeeNameMessage(input));
+}, true);
 function validateEmployeeName() {
   if (!employeeForm) return true;
   for (const name of ["first_name", "last_name"]) {
     const input = employeeForm.elements[name];
     if (!input || input.disabled) continue;
     input.value = input.value.trim().replace(/\s+/g, " ");
-    input.setCustomValidity(input.value ? "" : `Enter the employee's ${name.replace("_", " ")}.`);
+    setEmployeeNameValidation(input, employeeNameMessage(input));
   }
   return employeeForm.reportValidity();
 }
-on("input", '#employee-form input[name="first_name"], #employee-form input[name="last_name"]', (event, input) => input.setCustomValidity(""));
+on("input", '#employee-form input[name="first_name"], #employee-form input[name="last_name"]', (event, input) => {
+  setEmployeeNameValidation(input, input.getAttribute("aria-invalid") === "true" ? employeeNameMessage(input) : "");
+});
 
 let activeEmployeeQR;
 let watchedQR = null;

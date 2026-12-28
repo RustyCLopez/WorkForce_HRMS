@@ -15,8 +15,8 @@ function setup(t, employee = {}) {
     <form id="employee-form" action="/api/employees" data-api-form enctype="multipart/form-data">
       <div id="employee-legacy-name-panel" hidden><strong id="employee-legacy-name-label"></strong>
       <input id="employee-preserve-name" type="checkbox" name="preserve_legacy_name" value="true"></div>
-      <input name="first_name" required><input name="middle_initial">
-      <input name="last_name" required><select name="name_extension"><option value=""></option><option>Jr.</option></select>
+      <div class="field"><input name="first_name" required aria-describedby="employee-first-name-error"><span id="employee-first-name-error" data-name-error="first_name" class="field-error" role="alert" hidden></span></div><input name="middle_initial">
+      <div class="field"><input name="last_name" required aria-describedby="employee-last-name-error"><span id="employee-last-name-error" data-name-error="last_name" class="field-error" role="alert" hidden></span></div><select name="name_extension"><option value=""></option><option>Jr.</option></select>
       <input name="hired_on" type="date"><input name="department" value="Operations"><button>Save employee</button>
     </form></dialog>`, { url: "http://localhost/employees", runScripts: "outside-only", pretendToBeVisual: true });
   t.after(() => dom.window.close());
@@ -72,9 +72,14 @@ test("converting a legacy name requires verified parts, then Add clears edit-onl
   await tick();
   assert.equal(requests.length, 1);
   assert.equal(form.elements.first_name.validity.customError, true);
+  assert.equal(document.getElementById("employee-first-name-error").hidden, false);
+  assert.match(document.getElementById("employee-first-name-error").textContent, /first name/);
+  assert.equal(form.elements.first_name.getAttribute("aria-invalid"), "true");
   form.elements.first_name.value = "María Del Rosario";
   form.elements.first_name.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.equal(form.reportValidity(), true);
+  assert.equal(document.getElementById("employee-first-name-error").hidden, true);
+  assert.equal(form.elements.first_name.hasAttribute("aria-invalid"), false);
   add();
   assert.equal(form.action, "http://localhost/api/employees");
   assert.equal(document.getElementById("employee-legacy-name-panel").hidden, true);
@@ -84,6 +89,59 @@ test("converting a legacy name requires verified parts, then Add clears edit-onl
   assert.equal(form.elements.last_name.value, "");
   assert.equal(form.elements.first_name.required, true);
   assert.equal(form.elements.last_name.required, true);
+});
+
+test("native empty-field validation shows both linked inline messages before any submission", async t => {
+  const { window, document, form, requests, add } = setup(t);
+  add();
+  form.requestSubmit();
+  await tick();
+  assert.equal(requests.length, 0);
+  for (const name of ["first_name", "last_name"]) {
+    const input = form.elements[name];
+    const note = document.getElementById(input.getAttribute("aria-describedby"));
+    assert.equal(note.hidden, false);
+    assert.match(note.textContent, new RegExp(name.replace("_", " ")));
+    assert.equal(input.getAttribute("aria-invalid"), "true");
+  }
+  form.elements.first_name.value = "Juan";
+  form.elements.first_name.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(document.getElementById("employee-first-name-error").hidden, true);
+  assert.equal(document.getElementById("employee-last-name-error").hidden, false);
+  form.elements.last_name.value = "   ";
+  form.elements.last_name.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(document.getElementById("employee-last-name-error").hidden, false);
+  form.requestSubmit();
+  assert.equal(requests.length, 0);
+});
+
+test("preserving a legacy name or reopening Add clears old name errors without losing other edits", async t => {
+  const { window, document, form, requests, edit, add, submit } = setup(t);
+  await edit();
+  const preserve = document.getElementById("employee-preserve-name");
+  preserve.checked = false;
+  preserve.dispatchEvent(new window.Event("change", { bubbles: true }));
+  form.requestSubmit();
+  assert.equal(document.getElementById("employee-first-name-error").hidden, false);
+  form.elements.department.value = "Updated Department";
+  preserve.checked = true;
+  preserve.dispatchEvent(new window.Event("change", { bubbles: true }));
+  for (const name of ["first_name", "last_name"]) {
+    assert.equal(form.elements[name].disabled, true);
+    assert.equal(form.elements[name].validity.customError, false);
+    assert.equal(form.elements[name].hasAttribute("aria-invalid"), false);
+    assert.equal(document.querySelector(`[data-name-error="${name}"]`).hidden, true);
+  }
+  submit();
+  await tick();
+  assert.equal(requests[1].options.body.get("department"), "Updated Department");
+  assert.equal(requests[1].options.body.get("preserve_legacy_name"), "true");
+  add();
+  for (const name of ["first_name", "last_name"]) {
+    assert.equal(form.elements[name].disabled, false);
+    assert.equal(form.elements[name].validity.customError, false);
+    assert.equal(document.querySelector(`[data-name-error="${name}"]`).textContent, "");
+  }
 });
 
 test("verified edit submits four current name parts and no stale preserve flag", async t => {
